@@ -102,6 +102,34 @@ func (q *Queries) GetSection(ctx context.Context, id uuid.UUID) (Section, error)
 	return i, err
 }
 
+const getSectionForShare = `-- name: GetSectionForShare :one
+SELECT id, layout_id, name, kind, capacity, position, version, created_at, updated_at FROM sections
+WHERE id = $1
+FOR SHARE
+`
+
+// GetSectionForShare is GetSection that also takes a shared lock on the row until the
+// transaction ends, like GetLayoutForShare. A change to the section's seats reads the section
+// this way (after the venue, the hall and the layout, the parent before the child), to check it
+// is seated and keep it from being deleted or changed until the commit; seat changes of one
+// section don't block each other. Use it in postgres.WithTx.
+func (q *Queries) GetSectionForShare(ctx context.Context, id uuid.UUID) (Section, error) {
+	row := q.db.QueryRow(ctx, getSectionForShare, id)
+	var i Section
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.Name,
+		&i.Kind,
+		&i.Capacity,
+		&i.Position,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getSectionForUpdate = `-- name: GetSectionForUpdate :one
 SELECT id, layout_id, name, kind, capacity, position, version, created_at, updated_at FROM sections
 WHERE id = $1

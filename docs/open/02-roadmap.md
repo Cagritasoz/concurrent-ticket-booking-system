@@ -28,7 +28,7 @@
   a draft with at least one section becoming active, and deactivate, back to a draft; sections
   change only in a draft layout).
 - **Next:** step 7, seats end to end, the last step of this part; then its pull request into
-  `main`.
+  `main`. Its queries are done; the service and the endpoints come next.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -138,7 +138,7 @@ standing section.
 | 6b | **Halls end to end:** queries, service and nested endpoints under a venue, built like venues (archive, restore, `If-Match`); creating a hall locks its venue to check it is active | Child entity repository, service + nested `@RestController` | Done |
 | 6c | **Layouts end to end:** the same for layouts under a hall, with a `draft` status before `active` | The same, one level down | Done |
 | 6d | **Sections end to end:** queries, service and nested endpoints under a layout; a version but no status (sections belong to their layout's definition) | The same, one level down | Done |
-| 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows; a version but no status, like sections | Bulk insert + validation | Not started |
+| 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows (a range of seat numbers or a list of seats per row) and deleted a row at a time; a version but no status, like sections; activating a layout then needs a seat in every seated section | Bulk insert + validation | In progress (queries done) |
 | 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Not started |
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Not started |
 | 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Not started |
@@ -371,6 +371,21 @@ standing section.
   Tests: every rule and refusal, ten concurrent creates with one name, a delete that waits for an
   activation in progress and is then refused, a lock-order test with the venue, the hall or the
   layout held, a failing database, and every endpoint through the whole stack.
+- **Step 7 (in progress, queries done):** `internal/event/queries/seats.sql`: `CreateSeats`
+  inserts any number of seats of a section in one statement (`INSERT ... SELECT` from one array
+  per column, zipped by `unnest`; '' in the view notes means none), so a request's seats are all
+  stored or none; get, get-and-lock (`FOR UPDATE`), list a section's seats (row by row, seat by
+  seat, by position, no paging), update (every changeable column, compare-and-set on the
+  version; the section and the physical seat key never change), a delete that checks the version,
+  and `DeleteSeatRow` (one row of a section by its label, ignoring case). `sections.sql` gains
+  `GetSectionForShare` (the section's shared lock for seat changes), and `layouts.sql`
+  `ListEmptySeatedSections` (the seated sections without seats, which activating will refuse).
+  Tests against real Postgres check each query, the constraint names the service will map
+  (`seats_section_id_fkey`, also for a standing section; `seats_section_id_position_key` and
+  `seats_section_id_label_key`, also for a duplicate within one call, storing none of the seats),
+  the CHECKs, the order (by position, since labels don't sort), deleting a section deleting its
+  seats, and deleting a section waiting while its shared lock is held. Still to come:
+  `SeatService`, the activation rule, the endpoints and their docs.
 
 ### Planned M1 endpoints
 
@@ -382,7 +397,7 @@ Paths are under `/api/v1/admin`. They are a plan and can change when each step i
 | 6b | `POST /venues/{id}/halls`, `GET /venues/{id}/halls`, `GET /halls/{id}`, `PATCH /halls/{id}`, `POST /halls/{id}/archive`, `POST /halls/{id}/restore`, `DELETE /halls/{id}` | Manage a venue's halls |
 | 6c | `POST /halls/{id}/layouts`, `GET /halls/{id}/layouts`, `GET /layouts/{id}`, `PATCH /layouts/{id}`, `POST /layouts/{id}/activate`, `POST /layouts/{id}/deactivate`, `POST /layouts/{id}/archive`, `POST /layouts/{id}/restore`, `DELETE /layouts/{id}` | Manage a hall's layouts |
 | 6d | `POST /layouts/{id}/sections`, `GET /layouts/{id}/sections`, `GET /sections/{id}`, `PATCH /sections/{id}`, `DELETE /sections/{id}` | Manage a draft layout's sections; a section's kind is chosen at creation and never changes |
-| 7 | `POST /sections/{id}/seats`, `GET /sections/{id}/seats`, `PATCH /seats/{id}`, `DELETE /seats/{id}` | Manage a seated section's seats; `POST` creates whole rows at once |
+| 7 | `POST /sections/{id}/seats`, `GET /sections/{id}/seats`, `DELETE /sections/{id}/seats?row={label}`, `GET /seats/{id}`, `PATCH /seats/{id}`, `DELETE /seats/{id}` | Manage a draft layout's seated sections' seats; `POST` creates whole rows at once, and a row is deleted at once |
 | 8 | `POST /events`, `GET /events`, `GET /events/{id}`, `PATCH /events/{id}`, `DELETE /events/{id}` | Manage events; only drafts can be deleted |
 | 8 | `POST /series`, `GET /series/{id}`, `PATCH /series/{id}`, `GET /series/{id}/events`, `DELETE /series/{id}` | Manage event series; an event joins or leaves one through `series_id` in `PATCH /events/{id}`; only an empty series can be deleted |
 | 9 | `POST /events/{id}/tiers`, `GET /events/{id}/tiers`, `PATCH /tiers/{id}`, `DELETE /tiers/{id}` | Manage an event's ticket tiers |

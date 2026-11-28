@@ -25,8 +25,8 @@
 │   │   ├── section.go               # Section, SectionKind (seated, standing), the section errors and ErrLayoutNotDraft, row → Section
 │   │   ├── section_input.go         # SectionInput and its validation (the capacity follows the kind; the kind can't change)
 │   │   ├── section_service.go       # SectionService (Get, Create, List a layout's sections, Update, Delete; every change needs a draft layout and locks the venue, the hall and the layout FOR SHARE before the section FOR UPDATE)
-│   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql
-│   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go) + hand-written tests
+│   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql, seats.sql
+│   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go, seats.sql.go) + hand-written tests
 │   ├── platform/
 │   │   ├── postgres/                # connection pool (pgxpool), Migrator (golang-migrate), WithTx, constraint error checks
 │   │   │   └── pgtest/              # a fresh database per test on a Testcontainers Postgres (or TEST_DATABASE_URL)

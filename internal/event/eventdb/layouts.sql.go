@@ -160,6 +160,39 @@ func (q *Queries) LayoutHasSections(ctx context.Context, layoutID uuid.UUID) (bo
 	return exists, err
 }
 
+const listEmptySeatedSections = `-- name: ListEmptySeatedSections :many
+SELECT s.name FROM sections s
+WHERE s.layout_id = $1
+  AND s.kind = 'seated'
+  AND NOT EXISTS (SELECT 1 FROM seats WHERE seats.section_id = s.id)
+ORDER BY s.position, lower(s.name)
+`
+
+// ListEmptySeatedSections returns the names of the layout's seated sections that have no seats,
+// in the layout's order: activating a layout needs none of them, since a seated section without
+// seats has nothing to sell (a standing one sells its capacity). Run it after
+// GetLayoutForUpdate: seat changes lock their layout first, so none can be added or deleted
+// between this check and the commit.
+func (q *Queries) ListEmptySeatedSections(ctx context.Context, layoutID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listEmptySeatedSections, layoutID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLayouts = `-- name: ListLayouts :many
 SELECT id, hall_id, name, description, status, version, created_at, updated_at FROM layouts
 WHERE hall_id = $1 AND status = $2

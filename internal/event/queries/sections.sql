@@ -31,6 +31,16 @@ SELECT * FROM sections
 WHERE id = @id
 FOR UPDATE;
 
+-- name: GetSectionForShare :one
+-- GetSectionForShare is GetSection that also takes a shared lock on the row until the
+-- transaction ends, like GetLayoutForShare. A change to the section's seats reads the section
+-- this way (after the venue, the hall and the layout, the parent before the child), to check it
+-- is seated and keep it from being deleted or changed until the commit; seat changes of one
+-- section don't block each other. Use it in postgres.WithTx.
+SELECT * FROM sections
+WHERE id = @id
+FOR SHARE;
+
 -- name: ListSections :many
 -- ListSections returns every section of a layout in the layout's order: by position, then by
 -- name ignoring case for equal positions, and an empty slice when there are none (or the layout

@@ -82,6 +82,18 @@ SELECT EXISTS (
     SELECT 1 FROM sections WHERE layout_id = @layout_id
 );
 
+-- name: ListEmptySeatedSections :many
+-- ListEmptySeatedSections returns the names of the layout's seated sections that have no seats,
+-- in the layout's order: activating a layout needs none of them, since a seated section without
+-- seats has nothing to sell (a standing one sells its capacity). Run it after
+-- GetLayoutForUpdate: seat changes lock their layout first, so none can be added or deleted
+-- between this check and the commit.
+SELECT s.name FROM sections s
+WHERE s.layout_id = @layout_id
+  AND s.kind = 'seated'
+  AND NOT EXISTS (SELECT 1 FROM seats WHERE seats.section_id = s.id)
+ORDER BY s.position, lower(s.name);
+
 -- name: DeleteLayout :execrows
 -- DeleteLayout deletes the layout if it still has the expected version and returns the number of
 -- deleted rows: 0 means no layout has this id or its version is different. Its sections and

@@ -142,6 +142,12 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/sections/{id}` | `200` with the section and its `ETag`, or `404` | **Read a section.** |
 | PATCH | `/api/v1/admin/sections/{id}` | `200` with the changed section and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a section's name, capacity or position** (JSON Merge Patch) in a draft layout. Needs `If-Match`. |
 | DELETE | `/api/v1/admin/sections/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a section** of a draft layout, and its seats. Needs `If-Match`. |
+| POST | `/api/v1/admin/sections/{id}/seats` | `201` with `{"seats": [...]}`, the created seats in order, or `400` / `404` / `409` / `413` / `415` | **Create rows of seats** in a seated section of a draft layout, up to 2,000 seats at once, all or none. |
+| GET | `/api/v1/admin/sections/{id}/seats` | `200` with `{"seats": [...]}`, or `404` (no such section) | **List a section's seats**, row by row, seat by seat, all at once. |
+| DELETE | `/api/v1/admin/sections/{id}/seats?row={label}` | `204` with no body, or `400` / `404` / `409` | **Delete one row** of seats (its label, ignoring case). No `If-Match`. |
+| GET | `/api/v1/admin/seats/{id}` | `200` with the seat and its `ETag`, or `404` | **Read a seat.** |
+| PATCH | `/api/v1/admin/seats/{id}` | `200` with the changed seat and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a seat** (JSON Merge Patch) in a draft layout. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/seats/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a seat** of a draft layout. Needs `If-Match`. |
 
 ### Admin API
 
@@ -324,8 +330,10 @@ draft ──activate──> active ──deactivate──> draft        draft or
 
 - **A new layout is a `draft`** (version 1): it is set up over many requests and no event can use
   it yet. **Activate** makes it `active`, so events can be created in it; it needs at least one
-  section (409 "layout has no sections: add one before activating it"), and activating an active
-  layout is a 409 "layout is already active".
+  section (409 "layout has no sections: add one before activating it") and a seat in every seated
+  section (409 "layout has seated sections without seats: add seats to Balcony, … before
+  activating it", naming them), and activating an active layout is a 409 "layout is already
+  active".
 - **Sections and seats change only while the layout is a draft** (M1 steps 6d and 7), so an
   active layout is always one that passed activate's checks. **Deactivate** takes an active
   layout back to a draft to change them, and activate checks it again; deactivating a draft is a
@@ -377,6 +385,49 @@ layout's version.
   time, while activating the layout waits for them and a change that comes after an activation is
   refused.
 
+**Seats** belong to a seated section, created a row at a time: `POST /sections/{id}/seats` with
+`{"rows": [...]}`. Each row has a `label` and a `position`, and its seats in one of two ways:
+
+```json
+{"rows": [
+  {"label": "A", "position": 1, "range": {"from": 1, "to": 20}, "aisle": [1, 20]},
+  {"label": "B", "position": 2, "seats": [
+    {"label": "1", "position": 1, "type": "wheelchair"},
+    {"label": "4", "position": 4, "restricted_view": true, "view_note": "Pillar"}
+  ]}
+]}
+```
+
+- **`range`** makes seats `from` to `to`, each labelled and positioned by its number, all
+  `standard`; `aisle` lists the seat positions next to an aisle. **`seats`** gives each seat on
+  its own, for what a range can't say: a `type` (`standard`, the default, `wheelchair` or
+  `companion`), `restricted_view` with an optional `view_note` (only with a restricted view),
+  `aisle`, labels like "12A", gaps.
+- **Positions give the order** (rows and seats in a row, 1 first, from the stage's view; gaps are
+  aisles or missing seats), since labels don't sort ("10" before "9"). Labels are 1 to 10
+  characters, positions 1 to 10,000.
+- **All or none, in one statement.** A request creates at most 2,000 seats (a large stadium block
+  has about 1,000), and its body may be up to **512 KiB** instead of the usual 64 KiB, since seats
+  given one by one take up to about 200 bytes each. Every problem of the rows is reported at once,
+  with its path (`rows[1].seats[0].type`), including two seats of the request at one place or with
+  one pair of labels. A seat the section already has at one of the positions, or with one of the
+  labels (ignoring case), is a 409 and stores nothing.
+- The answer is `201` with `{"seats": [...]}`, the created seats in the section's order, each with
+  its `version`; there is no `Location` or `ETag`, since there are many. `GET
+  /sections/{id}/seats` lists all of a section's seats (no paging: a seat map needs them at once).
+- **One seat** is `/seats/{id}`: `GET`, `PATCH` (JSON Merge Patch of `row_label`, `seat_label`,
+  `row_position`, `seat_position`, `type`, `restricted_view`, `view_note`, `aisle`; `If-Match`)
+  and `DELETE` (`If-Match`). In a PATCH only `view_note` can be `null` (it clears the note); `null`
+  for any other field is a 400 "must not be null; leave it out to keep it", so a seat's type or
+  flags never change silently, and an empty `type` is a 400 too (only a new seat's type defaults
+  to `standard`). **A row** is deleted at once: `DELETE
+  /sections/{id}/seats?row=A` (its label, ignoring case; `204`, or `404` "row not found in this
+  section"), without `If-Match`, since it names a row, not one seat's version.
+- As for sections, seats change only while the layout is a draft (409 "layout is active:
+  deactivate it first"), and a standing section has no seats (409 "section is standing: it has a
+  capacity, not seats", also for its list: an empty list would read as "no seats yet"). Every change locks the venue, the hall, the layout and
+  the section with shared locks, then the seat (`FOR UPDATE`) when it changes one.
+
 Errors from the admin API are **RFC 9457 Problem Details** with `Content-Type:
 application/problem+json`:
 
@@ -386,24 +437,30 @@ application/problem+json`:
 
 | Status | When | `detail` |
 |---|---|---|
-| `400` | invalid fields | "the request has invalid fields; see errors", plus an `errors` list with every problem at once: `[{"field":"address.city","message":"is required"}, ...]`. `field` is the path in the JSON. |
+| `400` | invalid fields | "the request has invalid fields; see errors", plus an `errors` list with every problem at once: `[{"field":"address.city","message":"is required"}, ...]`. `field` is the path in the JSON, with array indexes in brackets (`rows[1].seats[0].type`), as in the decoding errors below. |
 | `400` | a list query with a `status` other than `active` or `archived`, a `limit` that isn't a whole number from 1 to 100, or a `cursor` that isn't a `next_cursor` | "the request has invalid fields; see errors", with `field` `status`, `limit` or `cursor` |
 | `400` | a body that can't be read: empty, not valid JSON, a value of the wrong type, an unknown field, more than one object | what is wrong, e.g. `unknown field "nmae"` or `location.latitude must be a number` |
 | `400` | an `If-Match` that isn't one ETag as the API sends it | "the If-Match header must be one ETag exactly as this API sent it, e.g. \"3\"" |
 | `404` | no venue has the id, or the id isn't a UUID (also for `/venues/{id}/halls`) | "venue not found" |
 | `404` | no hall has the id, or the id isn't a UUID (also for `/halls/{id}/layouts`) | "hall not found" |
 | `404` | no layout has the id, or the id isn't a UUID (also for `/layouts/{id}/sections`) | "layout not found" |
-| `404` | no section has the id, or the id isn't a UUID | "section not found" |
+| `404` | no section has the id, or the id isn't a UUID (also for `/sections/{id}/seats`) | "section not found" |
+| `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
+| `404` | deleting a row the section has no seat in | "row not found in this section" |
 | `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
 | `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
 | `409` | creating, renaming or restoring a hall onto a name another active hall of the venue has (ignoring case) | "another hall of this venue already has this name" |
 | `409` | changing, activating, deactivating or archiving an archived layout; restoring a draft or active one; activating an active one; deactivating a draft | "layout is archived: restore it first" / "layout is not archived" / "layout is already active" / "layout is not active" |
 | `409` | activating a layout without sections | "layout has no sections: add one before activating it" |
+| `409` | activating a layout with a seated section without seats | "layout has seated sections without seats: add seats to … before activating it", naming them |
+| `409` | creating rows of seats in, listing the seats of, or deleting a row of, a standing section | "section is standing: it has a capacity, not seats" |
+| `409` | creating seats, or changing a seat, onto a row and seat position another seat of the section has | "another seat of this section is already at this row and seat position" |
+| `409` | creating seats, or changing a seat, onto a row and seat label another seat of the section has (ignoring case) | "another seat of this section already has this row and seat label" |
 | `409` | creating, renaming or restoring a layout onto a name another layout of the hall has (ignoring case; archived layouts don't count) | "another layout of this hall already has this name" |
-| `409` | creating, changing or deleting a section of an active layout | "layout is active: deactivate it first" |
+| `409` | creating, changing or deleting a section, or seats, of an active layout | "layout is active: deactivate it first" |
 | `409` | creating or renaming a section onto a name another section of the layout has (ignoring case) | "another section of this layout already has this name" |
 | `412` | `If-Match` names a version that isn't the current one | "it has changed since you read it: GET it again, then repeat your request with its new ETag in If-Match" |
-| `413` | body over 64 KiB | "the request body must be at most 65536 bytes" |
+| `413` | body over 64 KiB (512 KiB for `POST /sections/{id}/seats`) | "the request body must be at most 65536 bytes" (or 524288) |
 | `415` | `Content-Type` isn't `application/json` (for PATCH also `application/merge-patch+json`) | what to send instead |
 | `428` | a change without `If-Match`, or with `If-Match: *` | how to send it |
 | `500` | anything unexpected, e.g. the database fails | none; the cause is logged as `request failed` at ERROR, with the request ID |

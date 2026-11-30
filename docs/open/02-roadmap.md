@@ -22,13 +22,15 @@
   admin-only ticket types, per-event limits, the event lifecycle with the venue's confirmation,
   hall reservation times, a sales closing time and section positions). The whole domain,
   including what later milestones add, is mapped in [12 · Domain model](12-domain-model.md).
-- **In progress:** part 2 of M1, on `milestone/postgres-event-venue-tree` (steps 6b to 7). Steps
-  6b, 6c and 6d are done: halls, layouts and sections end to end under `/api/v1/admin` (create,
-  list, read, update, delete; halls and layouts also archive and restore, layouts also activate,
-  a draft with at least one section becoming active, and deactivate, back to a draft; sections
-  change only in a draft layout).
-- **Next:** step 7, seats end to end, the last step of this part; then its pull request into
-  `main`. Its queries are done; the service and the endpoints come next.
+- **In progress:** part 2 of M1, on `milestone/postgres-event-venue-tree` (steps 6b to 7), whose
+  steps are all done: halls, layouts, sections and seats end to end under `/api/v1/admin`
+  (create, list, read, update, delete; halls and layouts also archive and restore; layouts also
+  activate, a draft with at least one section and a seat in every seated section becoming
+  active, and deactivate, back to a draft; sections and seats change only in a draft layout;
+  seats are created a row at a time, many at once, and deleted a row at a time).
+- **Next:** the pull request of part 2 into `main`; then part 3,
+  `milestone/postgres-event-catalog` (steps 8 and 9: events, series, tiers, ticket types,
+  prices, tickets).
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -138,7 +140,7 @@ standing section.
 | 6b | **Halls end to end:** queries, service and nested endpoints under a venue, built like venues (archive, restore, `If-Match`); creating a hall locks its venue to check it is active | Child entity repository, service + nested `@RestController` | Done |
 | 6c | **Layouts end to end:** the same for layouts under a hall, with a `draft` status before `active` | The same, one level down | Done |
 | 6d | **Sections end to end:** queries, service and nested endpoints under a layout; a version but no status (sections belong to their layout's definition) | The same, one level down | Done |
-| 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows (a range of seat numbers or a list of seats per row) and deleted a row at a time; a version but no status, like sections; activating a layout then needs a seat in every seated section | Bulk insert + validation | In progress (queries done) |
+| 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows (a range of seat numbers or a list of seats per row) and deleted a row at a time; a version but no status, like sections; activating a layout then needs a seat in every seated section | Bulk insert + validation | Done |
 | 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Not started |
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Not started |
 | 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Not started |
@@ -371,7 +373,7 @@ standing section.
   Tests: every rule and refusal, ten concurrent creates with one name, a delete that waits for an
   activation in progress and is then refused, a lock-order test with the venue, the hall or the
   layout held, a failing database, and every endpoint through the whole stack.
-- **Step 7 (in progress, queries done):** `internal/event/queries/seats.sql`: `CreateSeats`
+- **Step 7 (done):** `internal/event/queries/seats.sql`: `CreateSeats`
   inserts any number of seats of a section in one statement (`INSERT ... SELECT` from one array
   per column, zipped by `unnest`; '' in the view notes means none), so a request's seats are all
   stored or none; get, get-and-lock (`FOR UPDATE`), list a section's seats (row by row, seat by
@@ -384,8 +386,21 @@ standing section.
   (`seats_section_id_fkey`, also for a standing section; `seats_section_id_position_key` and
   `seats_section_id_label_key`, also for a duplicate within one call, storing none of the seats),
   the CHECKs, the order (by position, since labels don't sort), deleting a section deleting its
-  seats, and deleting a section waiting while its shared lock is held. Still to come:
-  `SeatService`, the activation rule, the endpoints and their docs.
+  seats, and deleting a section waiting while its shared lock is held. **Service and endpoints:**
+  `internal/event/seat.go` (Seat, SeatType, the seat errors), `seat_input.go` (`expandRows` turns
+  rows, each a range or seats one by one, into seats, reporting every problem with its path, two
+  seats of the request at one place or with one pair of labels, and more than 2,000 seats; a range
+  too large is counted without being built) and `seat_service.go`: Get, CreateRows (one
+  `CreateSeats`), List, Update, Delete and DeleteRow, each change going through `lockSection`
+  (`lockLayout`, then the section `FOR SHARE`, refusing a standing one). `LayoutService.Activate`
+  refuses seated sections without seats, naming them (`EmptySeatedSectionsError`). Endpoints:
+  `POST`, `GET` and `DELETE ?row= /sections/{id}/seats`, `GET`, `PATCH` and `DELETE
+  /seats/{id}`; the bulk create has a 512 KiB body limit (`decodeJSONUpTo`), and decoding errors
+  now write array indexes as `rows[0]`, like the field errors. Tests: every rule and refusal, ten
+  concurrent creates of one row with one winner, a row delete that waits for an activation in
+  progress and is then refused, a lock-order test at four levels (both verified to fail when
+  broken), the activation rule, a failing database, and every endpoint through the whole stack,
+  including 2,000 seats in a 190 KB body.
 
 ### Planned M1 endpoints
 

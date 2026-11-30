@@ -2,6 +2,7 @@ package event
 
 import (
 	"errors"
+	"strings"
 	"time"
 	"uuid"
 
@@ -30,6 +31,18 @@ var (
 	ErrLayoutNameTaken = errors.New("layout name is taken")
 )
 
+// EmptySeatedSectionsError is the error Activate returns for a layout whose seated sections
+// include some without seats: a seated section without seats has nothing to sell (a standing
+// one sells its capacity). Sections are the names of those sections, in the layout's order, so
+// the admin knows which to fill. errors.As finds it, like a *ValidationError.
+type EmptySeatedSectionsError struct {
+	Sections []string
+}
+
+func (e *EmptySeatedSectionsError) Error() string {
+	return "layout has seated sections without seats: " + strings.Join(e.Sections, ", ")
+}
+
 // LayoutStatus is where a layout is in its life. Layouts are created as drafts.
 //
 //	draft  -> Activate   -> active
@@ -39,7 +52,8 @@ var (
 //	archived -> Restore  -> draft
 //
 // A draft is being built: its sections and seats are added over many requests, and no event can
-// use it yet. Activating it (it needs at least one section) lets events be created in it. Its
+// use it yet. Activating it (it needs at least one section, and every seated section needs a
+// seat) lets events be created in it. Its
 // sections and seats change only while it is a draft, so an active layout is always one that
 // passed Activate's checks; to change one, Deactivate takes it back to a draft, and Activate
 // checks it again.

@@ -315,7 +315,17 @@ func TestSectionServiceList_ReturnsTheLayoutsSectionsInOrder(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 
-	// The sections of an active layout can be listed too.
+	// The sections of an active layout can be listed too. Activating needs a seat in every seated
+	// section.
+	seats := event.NewSeatService(tree.pool)
+	for _, s := range sections {
+		if s.Kind == event.SectionSeated {
+			rows := []event.SeatRowInput{{Label: "A", Position: 1, Range: &event.SeatRange{From: 1, To: 1}}}
+			if _, err := seats.CreateRows(t.Context(), s.ID, rows); err != nil {
+				t.Fatalf("CreateRows in %s: %v", s.Name, err)
+			}
+		}
+	}
 	activate(t, tree)
 	if sections, err := tree.sections.List(t.Context(), tree.layout.ID); err != nil || len(sections) != 5 {
 		t.Errorf("active layout: got %d sections, %v; want 5", len(sections), err)

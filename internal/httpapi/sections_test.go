@@ -39,6 +39,20 @@ func insertSectionRow(t *testing.T, pool *pgxpool.Pool, params eventdb.CreateSec
 	return row
 }
 
+// insertSeat stores seat A1 in the seated section with the generated query.
+func insertSeat(t *testing.T, pool *pgxpool.Pool, sectionID uuid.UUID) eventdb.Seat {
+	t.Helper()
+	seats, err := eventdb.New(pool).CreateSeats(t.Context(), eventdb.CreateSeatsParams{
+		SectionID: sectionID, RowLabels: []string{"A"}, SeatLabels: []string{"1"},
+		RowPositions: []int32{1}, SeatPositions: []int32{1}, Types: []string{"standard"},
+		RestrictedViews: []bool{false}, ViewNotes: []string{""}, Aisles: []bool{false},
+	})
+	if err != nil {
+		t.Fatalf("CreateSeats: %v", err)
+	}
+	return seats[0]
+}
+
 // sectionBody decodes the fields of a section response these tests look at.
 type sectionBody struct {
 	Name     string `json:"name"`
@@ -326,6 +340,7 @@ func TestChangeSection_InAnActiveLayoutIs409(t *testing.T) {
 	router, pool, _ := newVenueRouter(t)
 	layout := newSectionLayout(t, pool)
 	section := insertSectionRow(t, pool, eventdb.CreateSectionParams{LayoutID: layout.ID, Name: "Balcony", Kind: "seated", Position: 1})
+	insertSeat(t, pool, section.ID) // activating needs a seat in every seated section
 	path := sectionPath(section.ID)
 	activateThroughAPI(t, router, layout.ID)
 	const detail = "layout is active: deactivate it first"

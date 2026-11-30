@@ -153,12 +153,13 @@ func (s *LayoutService) Update(ctx context.Context, id uuid.UUID, version int, c
 
 // Activate moves a draft layout to active, so events can be created in it, and returns it as
 // stored. It fails with ErrLayoutNotFound, ErrVenueArchived, ErrHallArchived,
-// ErrVersionMismatch, ErrLayoutArchived, ErrLayoutAlreadyActive, or ErrLayoutHasNoSections: a
-// layout needs at least one section, since an event is sold in its sections.
+// ErrVersionMismatch, ErrLayoutArchived, ErrLayoutAlreadyActive, ErrLayoutHasNoSections (a
+// layout needs at least one section, since an event is sold in its sections), or an
+// *EmptySeatedSectionsError naming the seated sections without seats.
 //
-// The section check runs with the layout locked (FOR UPDATE), and adding or deleting a section
-// will lock its layout first (M1 step 6d), so the last section can't be deleted between the
-// check and the commit.
+// The checks run with the layout locked (FOR UPDATE), and section and seat changes lock their
+// layout first (FOR SHARE), so no section or seat can be added or deleted between the checks and
+// the commit.
 func (s *LayoutService) Activate(ctx context.Context, id uuid.UUID, version int) (Layout, error) {
 	return s.change(ctx, id, version, func(q *eventdb.Queries, row eventdb.Layout) (eventdb.Layout, error) {
 		switch LayoutStatus(row.Status) {
@@ -173,6 +174,13 @@ func (s *LayoutService) Activate(ctx context.Context, id uuid.UUID, version int)
 		}
 		if !hasSections {
 			return eventdb.Layout{}, ErrLayoutHasNoSections
+		}
+		empty, err := q.ListEmptySeatedSections(ctx, id)
+		if err != nil {
+			return eventdb.Layout{}, fmt.Errorf("check seats of layout %s: %w", id, err)
+		}
+		if len(empty) > 0 {
+			return eventdb.Layout{}, &EmptySeatedSectionsError{Sections: empty}
 		}
 		return setLayoutStatus(ctx, q, row, LayoutActive)
 	})

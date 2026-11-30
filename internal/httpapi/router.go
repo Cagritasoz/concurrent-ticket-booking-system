@@ -21,7 +21,9 @@ func init() {
 
 // NewRouter builds the Gin engine with its middleware and routes. The services are passed in
 // ready-made (created in cmd/ticketing), like beans injected into a controller's constructor.
-func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger, venues *event.VenueService) *gin.Engine {
+func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
+	venues *event.VenueService, halls *event.HallService, layouts *event.LayoutService,
+	sections *event.SectionService, seats *event.SeatService) *gin.Engine {
 	// gin.New() starts with no middleware. gin.Default() would add Gin's own logger and recovery,
 	// which write plain text to the console. We add our own so every log line goes through slog.
 	router := gin.New()
@@ -62,6 +64,41 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger, venue
 	admin.DELETE("/venues/:id", venueRoutes.delete)
 	admin.POST("/venues/:id/archive", venueRoutes.archive)
 	admin.POST("/venues/:id/restore", venueRoutes.restore)
+
+	hallRoutes := hallHandler{service: halls, logger: logger}
+	admin.POST("/venues/:id/halls", hallRoutes.create)
+	admin.GET("/venues/:id/halls", hallRoutes.list)
+	admin.GET("/halls/:id", hallRoutes.get)
+	admin.PATCH("/halls/:id", hallRoutes.update)
+	admin.DELETE("/halls/:id", hallRoutes.delete)
+	admin.POST("/halls/:id/archive", hallRoutes.archive)
+	admin.POST("/halls/:id/restore", hallRoutes.restore)
+
+	layoutRoutes := layoutHandler{service: layouts, logger: logger}
+	admin.POST("/halls/:id/layouts", layoutRoutes.create)
+	admin.GET("/halls/:id/layouts", layoutRoutes.list)
+	admin.GET("/layouts/:id", layoutRoutes.get)
+	admin.PATCH("/layouts/:id", layoutRoutes.update)
+	admin.DELETE("/layouts/:id", layoutRoutes.delete)
+	admin.POST("/layouts/:id/activate", layoutRoutes.activate)
+	admin.POST("/layouts/:id/deactivate", layoutRoutes.deactivate)
+	admin.POST("/layouts/:id/archive", layoutRoutes.archive)
+	admin.POST("/layouts/:id/restore", layoutRoutes.restore)
+
+	sectionRoutes := sectionHandler{service: sections, logger: logger}
+	admin.POST("/layouts/:id/sections", sectionRoutes.create)
+	admin.GET("/layouts/:id/sections", sectionRoutes.list)
+	admin.GET("/sections/:id", sectionRoutes.get)
+	admin.PATCH("/sections/:id", sectionRoutes.update)
+	admin.DELETE("/sections/:id", sectionRoutes.delete)
+
+	seatRoutes := seatHandler{service: seats, logger: logger}
+	admin.POST("/sections/:id/seats", seatRoutes.createRows)
+	admin.GET("/sections/:id/seats", seatRoutes.list)
+	admin.DELETE("/sections/:id/seats", seatRoutes.deleteRow)
+	admin.GET("/seats/:id", seatRoutes.get)
+	admin.PATCH("/seats/:id", seatRoutes.update)
+	admin.DELETE("/seats/:id", seatRoutes.delete)
 
 	return router
 }

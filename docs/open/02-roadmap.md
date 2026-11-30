@@ -22,10 +22,15 @@
   admin-only ticket types, per-event limits, the event lifecycle with the venue's confirmation,
   hall reservation times, a sales closing time and section positions). The whole domain,
   including what later milestones add, is mapped in [12 · Domain model](12-domain-model.md).
-- **In progress:** step 6c's first layout queries exist; they don't use the status and version
-  yet.
-- **Next:** M1 step 6b, halls end to end, built like venues (archive, restore, `If-Match`), in
-  three steps: the hall queries, the hall service, then the endpoints and their tests.
+- **In progress:** part 2 of M1, on `milestone/postgres-event-venue-tree` (steps 6b to 7), whose
+  steps are all done: halls, layouts, sections and seats end to end under `/api/v1/admin`
+  (create, list, read, update, delete; halls and layouts also archive and restore; layouts also
+  activate, a draft with at least one section and a seat in every seated section becoming
+  active, and deactivate, back to a draft; sections and seats change only in a draft layout;
+  seats are created a row at a time, many at once, and deleted a row at a time).
+- **Next:** the pull request of part 2 into `main`; then part 3,
+  `milestone/postgres-event-catalog` (steps 8 and 9: events, series, tiers, ticket types,
+  prices, tickets).
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -132,11 +137,11 @@ standing section.
 | 5b | **First REST endpoints:** venue CRUD handlers under `/api/v1/admin`; strict JSON decoding; RFC 9457 Problem Details as the one error format; error → HTTP status mapping (validation errors are 400); `httptest` tests | `@RestController` + `@ControllerAdvice` + `ProblemDetail` + `MockMvc` | Done |
 | 5c | **Venue lifecycle and optimistic locking:** `status` (active / archived) with archive and restore as compare-and-set requests, the list filtered by status; `version` sent as the `ETag`, a required `If-Match` on every change (412 / 428); DELETE only with `If-Match`; the venue's capacity removed (halls have it) | `@Version` + `ETag` / `If-Match` + soft delete | Done |
 | 6a | **Schema of everything M1 stores,** one migration per table, before any of it is built end to end, so later tables don't force changes to finished code: `halls` (a venue's rooms), `layouts` (a hall's setups), `sections` (seated, or standing with a capacity), `seats` (labels, positions and accessibility of a seated section's seats), `event_series` (groups events, such as a film's showings), `events` (one dated occurrence in a layout, never overlapping another in its hall), `ticket_tiers` (where a ticket is), `ticket_types` (who it is for) and `tier_prices` (what each type costs in each tier), `admin_holds` and `tickets` (one per seat or standing place of a tier, available, held or killed); names unique per parent among what isn't archived, the tree deleted with its parent, events and tickets keeping what they use from being deleted; statuses and versions as for venues; `passes`, `pass_prices` and `pass_events` (a product granting one ticket in each of several events of a series); tiers say how they are sold (`sold_as` seat or whole section, `sold_via` single, pass only or shared) | `@OneToMany(cascade = REMOVE)` child entities, written as Flyway migrations | Done |
-| 6b | **Halls end to end:** queries, service and nested endpoints under a venue, built like venues (archive, restore, `If-Match`); creating a hall locks its venue to check it is active | Child entity repository, service + nested `@RestController` | Not started |
-| 6c | **Layouts end to end:** the same for layouts under a hall, with a `draft` status before `active` | The same, one level down | In progress (first queries done; status and version not used yet) |
-| 6d | **Sections end to end:** queries, service and nested endpoints under a layout; a version but no status (sections belong to their layout's definition) | The same, one level down | Not started |
-| 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows; a version but no status, like sections | Bulk insert + validation | Not started |
-| 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, rename, list a series' events by date, put an event in a series or take it out, delete an empty series) | Another `@RestController` + service | Not started |
+| 6b | **Halls end to end:** queries, service and nested endpoints under a venue, built like venues (archive, restore, `If-Match`); creating a hall locks its venue to check it is active | Child entity repository, service + nested `@RestController` | Done |
+| 6c | **Layouts end to end:** the same for layouts under a hall, with a `draft` status before `active` | The same, one level down | Done |
+| 6d | **Sections end to end:** queries, service and nested endpoints under a layout; a version but no status (sections belong to their layout's definition) | The same, one level down | Done |
+| 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows (a range of seat numbers or a list of seats per row) and deleted a row at a time; a version but no status, like sections; activating a layout then needs a seat in every seated section | Bulk insert + validation | Done |
+| 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Not started |
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Not started |
 | 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Not started |
 | 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a) | Domain rules + pessimistic locking | Not started |
@@ -280,13 +285,122 @@ standing section.
   (`EventSeries`, `Event` with `SeriesID *uuid.UUID`, `Pass`, `PassPrice`, `PassEvent`, ...),
   which the queries of the next steps return. The design of all of it, and what later
   milestones add, is in [12 · Domain model](12-domain-model.md).
-- **Step 6c (in progress, first queries done):** `internal/event/queries/layouts.sql`: create,
-  get, get-and-lock (`FOR UPDATE`), list a hall's layouts (all of them, by name ignoring case,
-  then id, no paging), update (name and description; a layout never changes hall) and delete.
-  They don't use the status and version yet: listing by status, the version check, compare-and-set
-  status changes and locking the hall come with the rest of 6c. Tests against real Postgres check
-  each query, and that an unknown hall breaks `layouts_hall_id_fkey` and a taken name (on create
-  and on rename) breaks `layouts_hall_id_name_key`, the names the service will map to its errors.
+- **Step 6b (done):** `internal/event/queries/halls.sql`, built like the
+  venue queries: create, get, get-and-lock (`FOR UPDATE`), list a venue's halls with one status
+  (all of them, by name ignoring case, then id, no paging), update (name, description, capacity;
+  a hall never changes venue), archive and restore through one compare-and-set status query, and
+  delete; update, status changes and delete match on the version. `venues.sql` gained
+  `GetVenueForShare` (`FOR SHARE`): creating a hall reads its venue this way to check it is
+  active, and the shared lock lets other halls be created at the same time while archiving the
+  venue waits until the hall is committed. Tests against real Postgres check each query, the
+  constraint names the service will map (`halls_venue_id_fkey`, `halls_venue_id_name_key`, also
+  when restoring onto a name taken meanwhile, and the `CHECK`s), that an archived hall's name is
+  free again, and the shared lock: a second shared lock is granted at once, archiving is refused
+  under a short `lock_timeout` while it is held (SQLSTATE `55P03`), and succeeds after the commit.
+  **Create end to end:** `event.HallService.Create` checks the input (`HallInput.clean`: name,
+  description, capacity 1 to 2147483647), then in one transaction reads the venue with
+  `GetVenueForShare` (unknown: `ErrVenueNotFound`, archived: `ErrVenueArchived`) and inserts
+  the hall, turning `halls_venue_id_name_key` into `ErrHallNameTaken`. `POST
+  /api/v1/admin/venues/{id}/halls` answers 201 with the hall, its `ETag` and a `Location` of
+  `/api/v1/admin/halls/{id}`. httpapi's error mapping became one function for every handler of
+  the module (`writeServiceError`, in `httpapi/errors.go`). Tests: the service against real Postgres (cleaned input,
+  every validation rule, each refusal, ten concurrent creates with one name have one winner and
+  no 500s, a failing database), and the endpoint through the whole stack (201 body and headers,
+  null optionals, 400 / 404 / 409 / 415 / unusable bodies, 500 without details).
+  **The rest end to end:** `HallService` gained Get, List (a venue's halls of one status, all at
+  once; an unknown venue is `ErrVenueNotFound`), Update, Archive, Restore and Delete, with
+  `ErrHallNotFound`, `ErrHallArchived` and `ErrHallNotArchived`. Every change runs in one
+  transaction that locks the venue `FOR SHARE` before the hall `FOR UPDATE` (parent before child,
+  so a change can't deadlock with the venue's delete; see 05 · Decisions) and refuses changes to a
+  hall of an archived venue (`ErrVenueArchived`); delete is one compare-and-set statement and
+  works in an archived venue too. Renaming or restoring onto a taken name is `ErrHallNameTaken`.
+  Endpoints: `GET /venues/{id}/halls`, `GET`, `PATCH` (JSON Merge Patch), `DELETE
+  /halls/{id}`, `POST /halls/{id}/archive` and `/restore`. Tests: the service against real
+  Postgres (each operation and refusal, ten concurrent updates from one version have one winner,
+  restoring onto a name taken meanwhile, a deterministic lock-order test that fails if the hall
+  is locked before the venue, a failing database) and every endpoint through the whole stack.
+- **Step 6c (done):** `internal/event/queries/layouts.sql`: create (a
+  draft, version 1), get, get-and-lock (`FOR UPDATE`), list a hall's layouts with one status (by
+  name ignoring case, then id, no paging), update (name and description of a draft or active
+  layout, compare-and-set on the version; a layout never changes hall), one compare-and-set
+  status change for activate, archive and restore, `LayoutHasSections` (activation needs at least
+  one section) and a delete that checks the version. `halls.sql` gains `GetHallForShare`, the
+  hall's shared lock for layout changes, after the venue's. Tests against real Postgres check each
+  query, that an unknown hall breaks `layouts_hall_id_fkey`, that a taken name (on create, rename
+  and restore; archived layouts don't count) breaks `layouts_hall_id_name_key`, and that archiving
+  a hall waits while its shared lock is held. `internal/event/layout.go` (Layout, LayoutStatus,
+  ErrLayoutNameTaken), `layout_input.go` (LayoutInput and its validation) and
+  `layout_service.go`: `LayoutService.Create` checks the input, then in one transaction locks
+  the venue and then the hall `FOR SHARE`, refuses an archived venue (ErrVenueArchived, reported
+  first, since the hall can't be restored before its venue) or hall (ErrHallArchived), and
+  inserts a draft; a taken name is ErrLayoutNameTaken. Tests: every rule and refusal, ten
+  concurrent creates with one name have one winner, a deterministic lock-order test (verified to
+  fail when the hall is locked first), a failing database. `POST /api/v1/admin/halls/{id}/layouts`
+  (`httpapi/layouts.go`) answers 201 with the draft, its ETag and a Location of
+  `/api/v1/admin/layouts/{id}`; a taken name is a 409 "another layout of this hall already has
+  this name"; `cmd/ticketing` creates the service. Endpoint tests through the whole stack: 201,
+  400, 404, the 409s (archived hall, archived venue, both, taken name), 415, 500. **The rest end
+  to end:** `LayoutService` gains Get, List (a hall's layouts of one status), Update (name and
+  description of a draft or active layout), Activate (a draft with at least one section,
+  ErrLayoutHasNoSections otherwise), Deactivate (active back to a draft, added after the review:
+  sections change only on a draft, and archive-then-restore was the only way back before),
+  Archive (from draft or active), Restore (always as a draft)
+  and Delete (one compare-and-set statement, no parent lock, also in an archived hall or venue).
+  The venue and hall checks of Create and of every change share one helper (`lockHall`); a
+  change then locks the layout `FOR UPDATE` and checks its version, an archived venue or hall
+  being refused before the version. Endpoints: `GET /halls/{id}/layouts`, `GET`, `PATCH` and
+  `DELETE /layouts/{id}`, `POST /layouts/{id}/activate`, `/deactivate`, `/archive` and `/restore`. Tests: the
+  service (every rule and refusal, ten concurrent updates with one winner, a deterministic
+  lock-order test with the venue or the hall held, verified to fail when the layout or the hall
+  is locked too early, a failing database) and every endpoint through the whole stack.
+- **Step 6d (done):** `internal/event/queries/sections.sql`: create, the
+  next position (one after the highest, 1 for the first), get, get-and-lock (`FOR UPDATE`), list
+  a layout's sections (by position, then name ignoring case, no paging), update (name, capacity
+  and position, compare-and-set on the version; a section never changes layout or kind) and a
+  delete that checks the version. `layouts.sql` gains `GetLayoutForShare`, the layout's shared
+  lock for section changes, after the venue's and the hall's. Tests against real Postgres check
+  each query, the constraint names the service will map (`sections_layout_id_fkey`,
+  `sections_layout_id_name_key`, `sections_capacity_only_standing`), the other CHECKs, and that
+  activating a layout waits while its shared lock is held. **Service and endpoints:**
+  `internal/event/section.go` (Section, SectionKind, ErrSectionNotFound, ErrSectionNameTaken,
+  ErrLayoutNotDraft), `section_input.go` (a standing section needs a capacity, a seated one has
+  none, names up to 100 characters, positions 1 to 10,000; on update the kind can't change and the
+  position is required) and `section_service.go`: Get, Create (at the given position or after the
+  last), List, Update and Delete. Every change goes through `lockLayout` (venue, hall, layout `FOR
+  SHARE`, refusing an archived one or a layout that isn't a draft), then locks the section `FOR
+  UPDATE` and checks its version; delete needs a draft layout too, unlike hall and layout delete.
+  Endpoints: `POST` and `GET /layouts/{id}/sections`, `GET`, `PATCH` and `DELETE /sections/{id}`.
+  Tests: every rule and refusal, ten concurrent creates with one name, a delete that waits for an
+  activation in progress and is then refused, a lock-order test with the venue, the hall or the
+  layout held, a failing database, and every endpoint through the whole stack.
+- **Step 7 (done):** `internal/event/queries/seats.sql`: `CreateSeats`
+  inserts any number of seats of a section in one statement (`INSERT ... SELECT` from one array
+  per column, zipped by `unnest`; '' in the view notes means none), so a request's seats are all
+  stored or none; get, get-and-lock (`FOR UPDATE`), list a section's seats (row by row, seat by
+  seat, by position, no paging), update (every changeable column, compare-and-set on the
+  version; the section and the physical seat key never change), a delete that checks the version,
+  and `DeleteSeatRow` (one row of a section by its label, ignoring case). `sections.sql` gains
+  `GetSectionForShare` (the section's shared lock for seat changes), and `layouts.sql`
+  `ListEmptySeatedSections` (the seated sections without seats, which activating will refuse).
+  Tests against real Postgres check each query, the constraint names the service will map
+  (`seats_section_id_fkey`, also for a standing section; `seats_section_id_position_key` and
+  `seats_section_id_label_key`, also for a duplicate within one call, storing none of the seats),
+  the CHECKs, the order (by position, since labels don't sort), deleting a section deleting its
+  seats, and deleting a section waiting while its shared lock is held. **Service and endpoints:**
+  `internal/event/seat.go` (Seat, SeatType, the seat errors), `seat_input.go` (`expandRows` turns
+  rows, each a range or seats one by one, into seats, reporting every problem with its path, two
+  seats of the request at one place or with one pair of labels, and more than 2,000 seats; a range
+  too large is counted without being built) and `seat_service.go`: Get, CreateRows (one
+  `CreateSeats`), List, Update, Delete and DeleteRow, each change going through `lockSection`
+  (`lockLayout`, then the section `FOR SHARE`, refusing a standing one). `LayoutService.Activate`
+  refuses seated sections without seats, naming them (`EmptySeatedSectionsError`). Endpoints:
+  `POST`, `GET` and `DELETE ?row= /sections/{id}/seats`, `GET`, `PATCH` and `DELETE
+  /seats/{id}`; the bulk create has a 512 KiB body limit (`decodeJSONUpTo`), and decoding errors
+  now write array indexes as `rows[0]`, like the field errors. Tests: every rule and refusal, ten
+  concurrent creates of one row with one winner, a row delete that waits for an activation in
+  progress and is then refused, a lock-order test at four levels (both verified to fail when
+  broken), the activation rule, a failing database, and every endpoint through the whole stack,
+  including 2,000 seats in a 190 KB body.
 
 ### Planned M1 endpoints
 
@@ -296,9 +410,9 @@ Paths are under `/api/v1/admin`. They are a plan and can change when each step i
 |---|---|---|
 | 5b, 5c | `POST /venues`, `GET /venues`, `GET /venues/{id}`, `PATCH /venues/{id}`, `POST /venues/{id}/archive`, `POST /venues/{id}/restore`, `DELETE /venues/{id}` | Manage venues |
 | 6b | `POST /venues/{id}/halls`, `GET /venues/{id}/halls`, `GET /halls/{id}`, `PATCH /halls/{id}`, `POST /halls/{id}/archive`, `POST /halls/{id}/restore`, `DELETE /halls/{id}` | Manage a venue's halls |
-| 6c | `POST /halls/{id}/layouts`, `GET /halls/{id}/layouts`, `GET /layouts/{id}`, `PATCH /layouts/{id}`, `POST /layouts/{id}/activate`, `POST /layouts/{id}/archive`, `POST /layouts/{id}/restore`, `DELETE /layouts/{id}` | Manage a hall's layouts |
-| 6d | `POST /layouts/{id}/sections`, `GET /layouts/{id}/sections`, `PATCH /sections/{id}`, `DELETE /sections/{id}` | Manage a layout's sections |
-| 7 | `POST /sections/{id}/seats`, `GET /sections/{id}/seats`, `PATCH /seats/{id}`, `DELETE /seats/{id}` | Manage a seated section's seats; `POST` creates whole rows at once |
+| 6c | `POST /halls/{id}/layouts`, `GET /halls/{id}/layouts`, `GET /layouts/{id}`, `PATCH /layouts/{id}`, `POST /layouts/{id}/activate`, `POST /layouts/{id}/deactivate`, `POST /layouts/{id}/archive`, `POST /layouts/{id}/restore`, `DELETE /layouts/{id}` | Manage a hall's layouts |
+| 6d | `POST /layouts/{id}/sections`, `GET /layouts/{id}/sections`, `GET /sections/{id}`, `PATCH /sections/{id}`, `DELETE /sections/{id}` | Manage a draft layout's sections; a section's kind is chosen at creation and never changes |
+| 7 | `POST /sections/{id}/seats`, `GET /sections/{id}/seats`, `DELETE /sections/{id}/seats?row={label}`, `GET /seats/{id}`, `PATCH /seats/{id}`, `DELETE /seats/{id}` | Manage a draft layout's seated sections' seats; `POST` creates whole rows at once, and a row is deleted at once |
 | 8 | `POST /events`, `GET /events`, `GET /events/{id}`, `PATCH /events/{id}`, `DELETE /events/{id}` | Manage events; only drafts can be deleted |
 | 8 | `POST /series`, `GET /series/{id}`, `PATCH /series/{id}`, `GET /series/{id}/events`, `DELETE /series/{id}` | Manage event series; an event joins or leaves one through `series_id` in `PATCH /events/{id}`; only an empty series can be deleted |
 | 9 | `POST /events/{id}/tiers`, `GET /events/{id}/tiers`, `PATCH /tiers/{id}`, `DELETE /tiers/{id}` | Manage an event's ticket tiers |

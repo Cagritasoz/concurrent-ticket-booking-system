@@ -59,10 +59,25 @@ func decodeJSON(c *gin.Context, dst any, mediaTypes ...string) bool {
 	return decodeStrict(c, body, dst)
 }
 
+// decodeJSONUpTo is decodeJSON with its own limit instead of maxRequestBodyBytes, for the few
+// bodies that are larger by nature (bulk seat rows, see maxSeatRowsBodyBytes).
+func decodeJSONUpTo(c *gin.Context, limit int64, dst any, mediaTypes ...string) bool {
+	body, ok := readBodyUpTo(c, limit, mediaTypes...)
+	if !ok {
+		return false
+	}
+	return decodeStrict(c, body, dst)
+}
+
 // readBody checks that the Content-Type is one of mediaTypes (else 415) and reads the body, at
 // most maxRequestBodyBytes (else 413). If it can't, it writes the problem response and returns
 // false.
 func readBody(c *gin.Context, mediaTypes ...string) ([]byte, bool) {
+	return readBodyUpTo(c, maxRequestBodyBytes, mediaTypes...)
+}
+
+// readBodyUpTo is readBody with its own limit.
+func readBodyUpTo(c *gin.Context, limit int64, mediaTypes ...string) ([]byte, bool) {
 	// ParseMediaType splits "application/json; charset=utf-8" into the type and its parameters.
 	mediaType, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
 	if err != nil || !slices.Contains(mediaTypes, mediaType) {
@@ -79,7 +94,7 @@ func readBody(c *gin.Context, mediaTypes ...string) ([]byte, bool) {
 	// close the connection afterward instead of reading the rest. Closing it closes the request
 	// body, which the server would also do after the handler; closing it here, where it is opened,
 	// makes that visible (closing a request body twice is safe).
-	limited := http.MaxBytesReader(c.Writer, c.Request.Body, maxRequestBodyBytes)
+	limited := http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	defer func() { _ = limited.Close() }()
 	body, err := io.ReadAll(limited)
 	if err != nil {
@@ -135,7 +150,7 @@ func describeDecodeError(err error) (int, string) {
 		if typeErr.Field == "" {
 			return http.StatusBadRequest, "the request body must be a JSON object"
 		}
-		return http.StatusBadRequest, fmt.Sprintf("%s must be %s", typeErr.Field, jsonKind(typeErr.Type))
+		return http.StatusBadRequest, fmt.Sprintf("%s must be %s", jsonPath(typeErr.Field), jsonKind(typeErr.Type))
 	case strings.HasPrefix(err.Error(), "json: unknown field "):
 		// DisallowUnknownFields reports this with a plain error, not an error type, so the
 		// message is the only way to recognize it. The rest of it is the quoted field name.
@@ -143,6 +158,24 @@ func describeDecodeError(err error) (int, string) {
 	default:
 		return http.StatusBadRequest, "the request body is not valid JSON"
 	}
+}
+
+// jsonPath writes encoding/json's field path the way the field errors of the services do:
+// encoding/json writes an array element's index as a segment of its own ("rows.0.range"), the
+// services as an index ("rows[0].range"), so one API names a field one way.
+func jsonPath(field string) string {
+	var b strings.Builder
+	for i, part := range strings.Split(field, ".") {
+		switch {
+		case part != "" && strings.Trim(part, "0123456789") == "":
+			b.WriteString("[" + part + "]")
+		case i > 0:
+			b.WriteString("." + part)
+		default:
+			b.WriteString(part)
+		}
+	}
+	return b.String()
 }
 
 // jsonKind names, in JSON terms, what a value decoded into Go type t must look like.

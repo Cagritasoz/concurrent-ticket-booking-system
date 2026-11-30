@@ -19,7 +19,7 @@ or 0 after a clean shutdown. `main` is the only place that calls `os.Exit`.
 4. **Postgres:** `postgres.NewPool` creates the connection pool and pings the database, allowing
    5 seconds. If it can't connect, `run` fails here, before the port is opened. A deferred `Close()`
    closes the pool last, after the HTTP server. Then it logs `connected to postgres`.
-5. **Services, readiness and router:** the module services on the pool (`event.NewVenueService`),
+5. **Services, readiness and router:** the module services on the pool (`event.NewVenueService`, `event.NewHallService`),
    a `httpapi.Readiness` (starts as not ready) and `httpapi.NewRouter`, which gets the services
    and also the pool for the `/readyz` check.
 6. **Listener:** `net.Listen("tcp", HTTP_ADDR)` opens the port. If the port is taken, `run` fails
@@ -121,6 +121,33 @@ Unknown routes get Gin's default `404 page not found`.
 | POST | `/api/v1/admin/venues/{id}/archive` | `200` with the archived venue and its new `ETag`, or `400` / `404` / `409` / `412` / `428` | **Archive a venue.** Needs `If-Match`. |
 | POST | `/api/v1/admin/venues/{id}/restore` | `200` with the active venue and its new `ETag`, or `400` / `404` / `409` / `412` / `428` | **Restore an archived venue.** Needs `If-Match`. |
 | DELETE | `/api/v1/admin/venues/{id}` | `204` with no body, or `400` / `404` / `412` / `428` | **Delete a venue.** Needs `If-Match`. |
+| POST | `/api/v1/admin/venues/{id}/halls` | `201` with the hall, its `ETag` and a `Location` header (`/api/v1/admin/halls/{hall id}`), or `400` / `404` / `409` / `413` / `415` | **Create a hall** in an active venue. |
+| GET | `/api/v1/admin/venues/{id}/halls?status=active` | `200` with `{"halls": [...]}`, or `400` (bad `status`) / `404` (no such venue) | **List a venue's halls** of one status, sorted by name, all at once (no paging). |
+| GET | `/api/v1/admin/halls/{id}` | `200` with the hall and its `ETag`, or `404` | **Read a hall**, archived ones too. |
+| PATCH | `/api/v1/admin/halls/{id}` | `200` with the changed hall and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change some of a hall's fields** (JSON Merge Patch). Needs `If-Match`. |
+| POST | `/api/v1/admin/halls/{id}/archive` | `200` with the archived hall and its new `ETag`, or `400` / `404` / `409` / `412` / `428` | **Archive a hall.** Needs `If-Match`. |
+| POST | `/api/v1/admin/halls/{id}/restore` | `200` with the active hall and its new `ETag`, or `400` / `404` / `409` / `412` / `428` | **Restore an archived hall.** Needs `If-Match`. |
+| DELETE | `/api/v1/admin/halls/{id}` | `204` with no body, or `400` / `404` / `412` / `428` | **Delete a hall.** Needs `If-Match`. |
+| POST | `/api/v1/admin/halls/{id}/layouts` | `201` with the layout (a `draft`), its `ETag` and a `Location` header (`/api/v1/admin/layouts/{layout id}`), or `400` / `404` / `409` / `413` / `415` | **Create a layout** in an active hall of an active venue. |
+| GET | `/api/v1/admin/halls/{id}/layouts?status=active` | `200` with `{"layouts": [...]}`, or `400` (bad `status`) / `404` (no such hall) | **List a hall's layouts** of one status (`draft`, `active`, the default, or `archived`), sorted by name, all at once (no paging). |
+| GET | `/api/v1/admin/layouts/{id}` | `200` with the layout and its `ETag`, or `404` | **Read a layout**, archived ones too. |
+| PATCH | `/api/v1/admin/layouts/{id}` | `200` with the changed layout and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a layout's name or description** (JSON Merge Patch), as a draft or active. Needs `If-Match`. |
+| POST | `/api/v1/admin/layouts/{id}/activate` | `200` with the active layout and its new `ETag`, or `400` / `404` / `409` / `412` / `428` | **Activate a draft** that has at least one section. Needs `If-Match`. |
+| POST | `/api/v1/admin/layouts/{id}/deactivate` | `200` with the layout, a `draft` again, and its new `ETag`, or `400` / `404` / `409` / `412` / `428` | **Move an active layout back to a draft**, to change its sections and seats. Needs `If-Match`. |
+| POST | `/api/v1/admin/layouts/{id}/archive` | `200` with the archived layout and its new `ETag`, or `400` / `404` / `409` / `412` / `428` | **Archive a layout**, a draft or active. Needs `If-Match`. |
+| POST | `/api/v1/admin/layouts/{id}/restore` | `200` with the layout, a `draft` again, and its new `ETag`, or `400` / `404` / `409` / `412` / `428` | **Restore an archived layout**, always as a draft. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/layouts/{id}` | `204` with no body, or `400` / `404` / `412` / `428` | **Delete a layout** and its sections and seats. Needs `If-Match`. |
+| POST | `/api/v1/admin/layouts/{id}/sections` | `201` with the section, its `ETag` and a `Location` header (`/api/v1/admin/sections/{section id}`), or `400` / `404` / `409` / `413` / `415` | **Create a section** in a draft layout. |
+| GET | `/api/v1/admin/layouts/{id}/sections` | `200` with `{"sections": [...]}`, or `404` (no such layout) | **List a layout's sections** in its order (position, then name), all at once. |
+| GET | `/api/v1/admin/sections/{id}` | `200` with the section and its `ETag`, or `404` | **Read a section.** |
+| PATCH | `/api/v1/admin/sections/{id}` | `200` with the changed section and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a section's name, capacity or position** (JSON Merge Patch) in a draft layout. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/sections/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a section** of a draft layout, and its seats. Needs `If-Match`. |
+| POST | `/api/v1/admin/sections/{id}/seats` | `201` with `{"seats": [...]}`, the created seats in order, or `400` / `404` / `409` / `413` / `415` | **Create rows of seats** in a seated section of a draft layout, up to 2,000 seats at once, all or none. |
+| GET | `/api/v1/admin/sections/{id}/seats` | `200` with `{"seats": [...]}`, or `404` (no such section) | **List a section's seats**, row by row, seat by seat, all at once. |
+| DELETE | `/api/v1/admin/sections/{id}/seats?row={label}` | `204` with no body, or `400` / `404` / `409` | **Delete one row** of seats (its label, ignoring case). No `If-Match`. |
+| GET | `/api/v1/admin/seats/{id}` | `200` with the seat and its `ETag`, or `404` | **Read a seat.** |
+| PATCH | `/api/v1/admin/seats/{id}` | `200` with the changed seat and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a seat** (JSON Merge Patch) in a draft layout. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/seats/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a seat** of a draft layout. Needs `If-Match`. |
 
 ### Admin API
 
@@ -128,7 +155,7 @@ The admin routes are one Gin route group under `/api/v1/admin`, so M2 can add au
 all of them in one place; until then they have none. A request goes handler → service →
 generated queries → Postgres; the handler only translates between HTTP and the service.
 
-A venue is a building (a hall is a room in it; halls come in M1 step 6b). It looks like this.
+A venue is a building (a hall is a room in it, see "Halls" below). It looks like this.
 Names are snake_case, optional values are `null` (never left out), times are RFC 3339 in UTC:
 
 ```json
@@ -255,6 +282,152 @@ venues can be deleted while nothing uses them; once events exist (M1 step 8), a 
 event uses can only be archived. The venue's halls, their layouts and sections are deleted with
 it, by the database (`ON DELETE CASCADE`).
 
+**Creating a hall:** `POST /api/v1/admin/venues/{id}/halls` with a body such as
+`{"name": "Turkcell Stage", "description": "Entrance through Gate B.", "capacity": 2500}`.
+`name` is required (at most 200 characters), `description` is optional (at most 5000), and
+`capacity` is optional (a whole number from 1 to 2147483647; leave it out or send `null` if it
+isn't known). Text is trimmed and blank optional text is stored as `null`, as for venues. The
+answer is `201` with the hall (`id`, `venue_id`, `name`, `description`, `capacity`, `status`
+`active`, `version` 1, `created_at`, `updated_at`), its `ETag`, and a `Location` of
+`/api/v1/admin/halls/{hall id}`. The body is checked first (400). Then, in one transaction, the
+venue is read with a shared lock (`FOR SHARE`): an unknown venue is a 404 and an archived one a
+409. The lock keeps the venue from being archived until the hall is committed, while other halls
+can still be created in it at the same time. A name that another active hall of the venue has,
+ignoring case, is a 409. The database's unique index decides this, so of two requests with one
+name at the same moment, exactly one wins.
+
+**Halls:** a hall is nested under its venue only to create it and to list the venue's halls
+(`/venues/{id}/halls`); after that it is named by its own id, without its venue
+(`/halls/{id}`), so a client needn't know the venue and can't name a hall with the wrong one.
+Reading, changing, archiving, restoring and deleting a hall work as for venues: the `ETag` is
+the version, every change needs `If-Match` (428 / 412), PATCH is a JSON Merge Patch (`null`
+clears `description` or `capacity`; a hall never moves to another venue, so `venue_id` is an
+unknown field), and an archived hall can't be changed or archived again (409), only restored.
+Renaming onto, or restoring onto, a name another active hall of the venue has meanwhile taken is
+a 409. **The list** (`GET /venues/{id}/halls?status=active`) has every hall of that status at
+once, sorted by name ignoring case, as `{"halls": [...]}` (`[]` when there are none); `status`
+is `active` (the default) or `archived`. A venue has only a few halls, so there is no paging; the
+body is an object so paging could be added without breaking clients.
+
+**A hall of an archived venue counts as archived**, whatever its own status says: it can be
+read, listed and deleted, but PATCH, archive and restore are a 409 ("venue is archived: restore
+it first"), even when `If-Match` is also out of date: the ETag covers only the hall's own
+values (archiving the venue doesn't change it), so reading the hall again wouldn't help. Its own
+status isn't written when the venue is archived, so restoring the venue brings back exactly the
+halls that were active before. **Deleting a hall** (`204`) also deletes
+its layouts, their sections and seats; once events exist (M1 step 8), a hall any event uses can
+only be archived.
+
+**Layouts** are nested the same way, one level down: `POST /halls/{id}/layouts` creates one and
+`GET /halls/{id}/layouts` lists them; after that a layout is named by its own id
+(`/layouts/{id}`). Reading, changing, archiving and deleting a layout work as for halls (`ETag`,
+`If-Match`, JSON Merge Patch with `null` clearing `description`; `hall_id` and `status` are
+unknown fields). What differs is the status, three of them:
+
+```
+draft ──activate──> active ──deactivate──> draft        draft or active ──archive──> archived ──restore──> draft
+```
+
+- **A new layout is a `draft`** (version 1): it is set up over many requests and no event can use
+  it yet. **Activate** makes it `active`, so events can be created in it; it needs at least one
+  section (409 "layout has no sections: add one before activating it") and a seat in every seated
+  section (409 "layout has seated sections without seats: add seats to Balcony, … before
+  activating it", naming them), and activating an active layout is a 409 "layout is already
+  active".
+- **Sections and seats change only while the layout is a draft** (M1 steps 6d and 7), so an
+  active layout is always one that passed activate's checks. **Deactivate** takes an active
+  layout back to a draft to change them, and activate checks it again; deactivating a draft is a
+  409 "layout is not active". Once events exist (M1 step 8), a layout events use can't be
+  deactivated.
+- **Archive** works from a draft or an active layout. **Restore** always brings a layout back as
+  a `draft`, whatever it was before: it is offered for events again only after a deliberate
+  activate, which runs its checks again. An archived layout can't be changed, activated or
+  archived again (409 "layout is archived: restore it first").
+- **PATCH** changes a draft's or an active layout's name and description; they are labels, and
+  what an event sells is in the sections.
+- **The list** has one status at a time (`?status=draft`, `active`, the default, or `archived`),
+  sorted by name ignoring case, as `{"layouts": [...]}`.
+
+**A layout of an archived hall, or of a hall of an archived venue, counts as archived**, as a hall
+of an archived venue does: it can be read, listed and deleted, but every change is a 409 ("hall
+is archived: restore it first", or "venue is archived: restore it first", which comes first when
+both are, since the hall can't be restored before its venue), whatever `If-Match` says. A name
+another layout of the hall has (ignoring case; drafts and active layouts count, archived ones
+don't) is a 409 on create, rename and restore, decided by the unique index as for halls. Every
+change locks the venue and then the hall with shared locks (`FOR SHARE`), then the layout (`FOR
+UPDATE`), the parent before the child. **Deleting a layout** (`204`) also deletes its sections and
+their seats; once events exist (M1 step 8), a layout any event uses can only be archived.
+
+**Sections** are nested one level further: `POST /layouts/{id}/sections` creates one and `GET
+/layouts/{id}/sections` lists them; after that a section is `/sections/{id}`. A section has no
+status (it is part of its layout's definition), but its own version: the `ETag`, `If-Match`
+(428 / 412) and JSON Merge Patch work as for layouts, and changing a section doesn't change the
+layout's version.
+
+- **The body** is `{"name", "kind", "capacity", "position"}`. `kind` is `seated` (it will have
+  seats, M1 step 7) or `standing` (general admission), chosen at creation and never changed:
+  PATCH doesn't accept it (`unknown field "kind"`); to change it, delete the section and create
+  another. A standing section needs a `capacity` (1 or more); a seated one has none, since its
+  seats are its capacity (null in responses). The name is at most 100 characters and unique in
+  the layout ignoring case; every section counts, whatever its kind (409 "another section of this
+  layout already has this name").
+- **`position`** orders the layout's list (1 first): without one a new section goes after the
+  last one; PATCH can move a section, one at a time. Positions aren't unique (equal ones are
+  listed by name) and are at most 10,000.
+- **Only a draft layout's sections change.** Create, PATCH and DELETE on an active layout are a
+  409 "layout is active: deactivate it first", so an active layout is always one that passed
+  activate's checks (an active layout can't lose its last section). An archived layout, hall or
+  venue is the 409 of the topmost one, before the version is checked. Reading and listing work
+  whatever the status. Unlike deleting a hall or a layout, **deleting a section** needs a draft
+  layout too; its seats are deleted with it.
+- Every change locks the venue, the hall and the layout with shared locks (`FOR SHARE`) and then
+  the section (`FOR UPDATE`): two admins can change different sections of one draft at the same
+  time, while activating the layout waits for them and a change that comes after an activation is
+  refused.
+
+**Seats** belong to a seated section, created a row at a time: `POST /sections/{id}/seats` with
+`{"rows": [...]}`. Each row has a `label` and a `position`, and its seats in one of two ways:
+
+```json
+{"rows": [
+  {"label": "A", "position": 1, "range": {"from": 1, "to": 20}, "aisle": [1, 20]},
+  {"label": "B", "position": 2, "seats": [
+    {"label": "1", "position": 1, "type": "wheelchair"},
+    {"label": "4", "position": 4, "restricted_view": true, "view_note": "Pillar"}
+  ]}
+]}
+```
+
+- **`range`** makes seats `from` to `to`, each labelled and positioned by its number, all
+  `standard`; `aisle` lists the seat positions next to an aisle. **`seats`** gives each seat on
+  its own, for what a range can't say: a `type` (`standard`, the default, `wheelchair` or
+  `companion`), `restricted_view` with an optional `view_note` (only with a restricted view),
+  `aisle`, labels like "12A", gaps.
+- **Positions give the order** (rows and seats in a row, 1 first, from the stage's view; gaps are
+  aisles or missing seats), since labels don't sort ("10" before "9"). Labels are 1 to 10
+  characters, positions 1 to 10,000.
+- **All or none, in one statement.** A request creates at most 2,000 seats (a large stadium block
+  has about 1,000), and its body may be up to **512 KiB** instead of the usual 64 KiB, since seats
+  given one by one take up to about 200 bytes each. Every problem of the rows is reported at once,
+  with its path (`rows[1].seats[0].type`), including two seats of the request at one place or with
+  one pair of labels. A seat the section already has at one of the positions, or with one of the
+  labels (ignoring case), is a 409 and stores nothing.
+- The answer is `201` with `{"seats": [...]}`, the created seats in the section's order, each with
+  its `version`; there is no `Location` or `ETag`, since there are many. `GET
+  /sections/{id}/seats` lists all of a section's seats (no paging: a seat map needs them at once).
+- **One seat** is `/seats/{id}`: `GET`, `PATCH` (JSON Merge Patch of `row_label`, `seat_label`,
+  `row_position`, `seat_position`, `type`, `restricted_view`, `view_note`, `aisle`; `If-Match`)
+  and `DELETE` (`If-Match`). In a PATCH only `view_note` can be `null` (it clears the note); `null`
+  for any other field is a 400 "must not be null; leave it out to keep it", so a seat's type or
+  flags never change silently, and an empty `type` is a 400 too (only a new seat's type defaults
+  to `standard`). **A row** is deleted at once: `DELETE
+  /sections/{id}/seats?row=A` (its label, ignoring case; `204`, or `404` "row not found in this
+  section"), without `If-Match`, since it names a row, not one seat's version.
+- As for sections, seats change only while the layout is a draft (409 "layout is active:
+  deactivate it first"), and a standing section has no seats (409 "section is standing: it has a
+  capacity, not seats", also for its list: an empty list would read as "no seats yet"). Every change locks the venue, the hall, the layout and
+  the section with shared locks, then the seat (`FOR UPDATE`) when it changes one.
+
 Errors from the admin API are **RFC 9457 Problem Details** with `Content-Type:
 application/problem+json`:
 
@@ -264,20 +437,37 @@ application/problem+json`:
 
 | Status | When | `detail` |
 |---|---|---|
-| `400` | invalid fields | "the request has invalid fields; see errors", plus an `errors` list with every problem at once: `[{"field":"address.city","message":"is required"}, ...]`. `field` is the path in the JSON. |
+| `400` | invalid fields | "the request has invalid fields; see errors", plus an `errors` list with every problem at once: `[{"field":"address.city","message":"is required"}, ...]`. `field` is the path in the JSON, with array indexes in brackets (`rows[1].seats[0].type`), as in the decoding errors below. |
 | `400` | a list query with a `status` other than `active` or `archived`, a `limit` that isn't a whole number from 1 to 100, or a `cursor` that isn't a `next_cursor` | "the request has invalid fields; see errors", with `field` `status`, `limit` or `cursor` |
 | `400` | a body that can't be read: empty, not valid JSON, a value of the wrong type, an unknown field, more than one object | what is wrong, e.g. `unknown field "nmae"` or `location.latitude must be a number` |
 | `400` | an `If-Match` that isn't one ETag as the API sends it | "the If-Match header must be one ETag exactly as this API sent it, e.g. \"3\"" |
-| `404` | no venue has the id, or the id isn't a UUID | "venue not found" |
-| `409` | changing or archiving an archived venue; restoring an active one | "venue is archived: restore it first" / "venue is not archived" |
+| `404` | no venue has the id, or the id isn't a UUID (also for `/venues/{id}/halls`) | "venue not found" |
+| `404` | no hall has the id, or the id isn't a UUID (also for `/halls/{id}/layouts`) | "hall not found" |
+| `404` | no layout has the id, or the id isn't a UUID (also for `/layouts/{id}/sections`) | "layout not found" |
+| `404` | no section has the id, or the id isn't a UUID (also for `/sections/{id}/seats`) | "section not found" |
+| `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
+| `404` | deleting a row the section has no seat in | "row not found in this section" |
+| `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
+| `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
+| `409` | creating, renaming or restoring a hall onto a name another active hall of the venue has (ignoring case) | "another hall of this venue already has this name" |
+| `409` | changing, activating, deactivating or archiving an archived layout; restoring a draft or active one; activating an active one; deactivating a draft | "layout is archived: restore it first" / "layout is not archived" / "layout is already active" / "layout is not active" |
+| `409` | activating a layout without sections | "layout has no sections: add one before activating it" |
+| `409` | activating a layout with a seated section without seats | "layout has seated sections without seats: add seats to … before activating it", naming them |
+| `409` | creating rows of seats in, listing the seats of, or deleting a row of, a standing section | "section is standing: it has a capacity, not seats" |
+| `409` | creating seats, or changing a seat, onto a row and seat position another seat of the section has | "another seat of this section is already at this row and seat position" |
+| `409` | creating seats, or changing a seat, onto a row and seat label another seat of the section has (ignoring case) | "another seat of this section already has this row and seat label" |
+| `409` | creating, renaming or restoring a layout onto a name another layout of the hall has (ignoring case; archived layouts don't count) | "another layout of this hall already has this name" |
+| `409` | creating, changing or deleting a section, or seats, of an active layout | "layout is active: deactivate it first" |
+| `409` | creating or renaming a section onto a name another section of the layout has (ignoring case) | "another section of this layout already has this name" |
 | `412` | `If-Match` names a version that isn't the current one | "it has changed since you read it: GET it again, then repeat your request with its new ETag in If-Match" |
-| `413` | body over 64 KiB | "the request body must be at most 65536 bytes" |
+| `413` | body over 64 KiB (512 KiB for `POST /sections/{id}/seats`) | "the request body must be at most 65536 bytes" (or 524288) |
 | `415` | `Content-Type` isn't `application/json` (for PATCH also `application/merge-patch+json`) | what to send instead |
 | `428` | a change without `If-Match`, or with `If-Match: *` | how to send it |
 | `500` | anything unexpected, e.g. the database fails | none; the cause is logged as `request failed` at ERROR, with the request ID |
 
 The checks run in this order: the id (404), then `If-Match` (428 / 400), then the body (415, 413,
-400), then the service (404, 412, 409, 400). A missing `location.latitude` or
+400), then the service (404, 412, 409, 400; for a hall, a layout or a section, an archived
+parent's 409, and for a section an active layout's, comes before the 412). A missing `location.latitude` or
 `location.longitude` is checked in the handler, before the service, so it is reported on its
 own, before the other field problems. The `/healthz` and `/readyz` bodies, Gin's
 `404 page not found` for unknown routes and the recovery middleware's 500 don't use this format yet.

@@ -11,18 +11,30 @@
 │   └── migrate/main.go              # migration command: up, down, version, force
 ├── internal/
 │   ├── config/                      # environment variables → typed Config + Validate()
-│   ├── event/                       # MODULE: venues so far; halls and sections have tables, layouts also queries (events, tiers, tickets later in M1)
+│   ├── event/                       # MODULE: venues, halls, layouts, sections and seats; events have tables (events, tiers, tickets later in M1)
 │   │   ├── venue.go                 # Venue (the module's own type), VenueStatus, the venue errors, row → Venue
 │   │   ├── errors.go                # ErrVersionMismatch, shared by every versioned object of the module
 │   │   ├── venue_input.go           # VenueInput, its validation, ValidationError / FieldError
 │   │   ├── venue_service.go         # VenueService (Get, Create, List by status in keyset pages, Update in a locked transaction, Archive, Restore, Delete; every change checks the version) on top of the generated queries
-│   │   ├── queries/                 # the SQL sqlc reads: venues.sql, layouts.sql
-│   │   └── eventdb/                 # sqlc-generated (db.go, models.go with Venue, Hall, Layout, Section; venues.sql.go, layouts.sql.go) + hand-written tests
+│   │   ├── hall.go                  # Hall, HallStatus, the hall errors, row → Hall
+│   │   ├── hall_input.go            # HallInput and its validation
+│   │   ├── hall_service.go          # HallService (Get, Create, List a venue's halls by status, Update, Archive, Restore, Delete; every change locks the venue FOR SHARE before the hall FOR UPDATE)
+│   │   ├── layout.go                # Layout, LayoutStatus (draft, active, archived), the layout errors, row → Layout
+│   │   ├── layout_input.go          # LayoutInput and its validation
+│   │   ├── layout_service.go        # LayoutService (Get, Create, List a hall's layouts by status, Update, Activate, Deactivate, Archive, Restore as a draft, Delete; every change locks the venue and the hall FOR SHARE before the layout FOR UPDATE)
+│   │   ├── section.go               # Section, SectionKind (seated, standing), the section errors and ErrLayoutNotDraft, row → Section
+│   │   ├── section_input.go         # SectionInput and its validation (the capacity follows the kind; the kind can't change)
+│   │   ├── section_service.go       # SectionService (Get, Create, List a layout's sections, Update, Delete; every change needs a draft layout and locks the venue, the hall and the layout FOR SHARE before the section FOR UPDATE)
+│   │   ├── seat.go                  # Seat, SeatType (standard, wheelchair, companion), the seat errors, row → Seat
+│   │   ├── seat_input.go            # SeatInput, SeatRowInput (a range or seats one by one) and their validation, expanding rows into seats
+│   │   ├── seat_service.go          # SeatService (Get, CreateRows in one statement, List a section's seats, Update, Delete, DeleteRow; every change needs a draft layout and a seated section, locked FOR SHARE with the tree above it)
+│   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql, seats.sql
+│   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go, seats.sql.go) + hand-written tests
 │   ├── platform/
 │   │   ├── postgres/                # connection pool (pgxpool), Migrator (golang-migrate), WithTx, constraint error checks
 │   │   │   └── pgtest/              # a fresh database per test on a Testcontainers Postgres (or TEST_DATABASE_URL)
 │   │   └── telemetry/               # slog logger setup, request-ID context + log handler
-│   └── httpapi/                     # Gin router, middleware, health handlers, Readiness, venue handlers, strict JSON decoding, JSON Merge Patch (patch.go), ETag and If-Match (etag.go), Problem Details errors
+│   └── httpapi/                     # Gin router, middleware, health handlers, Readiness, venue handlers, hall handlers (halls.go), layout handlers (layouts.go), section handlers (sections.go), seat handlers (seats.go), service error → HTTP status mapping for every handler (errors.go: writeServiceError), strict JSON decoding, JSON Merge Patch (patch.go), ETag and If-Match (etag.go), Problem Details errors
 ├── migrations/                      # SQL migrations (NNNNNN_name.up.sql / .down.sql), one per table, embedded by migrations.go
 ├── examples/                        # early learning code, not part of the app (see 09-examples.md)
 ├── docs/open/                       # this documentation

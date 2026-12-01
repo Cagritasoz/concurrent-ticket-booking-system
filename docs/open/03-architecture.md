@@ -28,8 +28,8 @@
 │   │   ├── seat.go                  # Seat, SeatType (standard, wheelchair, companion), the seat errors, row → Seat
 │   │   ├── seat_input.go            # SeatInput, SeatRowInput (a range or seats one by one) and their validation, expanding rows into seats
 │   │   ├── seat_service.go          # SeatService (Get, CreateRows in one statement, List a section's seats, Update, Delete, DeleteRow; every change needs a draft layout and a seated section, locked FOR SHARE with the tree above it)
-│   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql, seats.sql
-│   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go, seats.sql.go) + hand-written tests
+│   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql, seats.sql, events.sql
+│   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go, seats.sql.go, events.sql.go) + hand-written tests
 │   ├── platform/
 │   │   ├── postgres/                # connection pool (pgxpool), Migrator (golang-migrate), WithTx, constraint error checks
 │   │   │   └── pgtest/              # a fresh database per test on a Testcontainers Postgres (or TEST_DATABASE_URL)

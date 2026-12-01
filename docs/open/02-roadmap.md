@@ -3,8 +3,8 @@
 ## Where we are
 
 - **Current milestone:** M1 Postgres + Event, merging into `main` in four parts (see below).
-  Part 1, branch `milestone/postgres-event` (steps 1 to 6a), is ready for its pull request;
-  part 2 starts on `milestone/postgres-event-venue-tree` once it has merged.
+  Parts 1 (steps 1 to 6a, pull request #2) and 2 (steps 6b to 7, pull request #3) are merged;
+  part 3 is in progress on `milestone/postgres-event-catalog`.
 - **Finished:** M0 Foundation, merged into `main` with CI green (entry point, config, logging,
   HTTP server with health checks and request IDs, graceful shutdown, endpoint and shutdown tests,
   Makefile, lint config and CI workflow).
@@ -22,15 +22,15 @@
   admin-only ticket types, per-event limits, the event lifecycle with the venue's confirmation,
   hall reservation times, a sales closing time and section positions). The whole domain,
   including what later milestones add, is mapped in [12 · Domain model](12-domain-model.md).
-- **In progress:** part 2 of M1, on `milestone/postgres-event-venue-tree` (steps 6b to 7), whose
-  steps are all done: halls, layouts, sections and seats end to end under `/api/v1/admin`
+  Steps 6b to 7 (part 2): halls, layouts, sections and seats end to end under `/api/v1/admin`
   (create, list, read, update, delete; halls and layouts also archive and restore; layouts also
   activate, a draft with at least one section and a seat in every seated section becoming
   active, and deactivate, back to a draft; sections and seats change only in a draft layout;
   seats are created a row at a time, many at once, and deleted a row at a time).
-- **Next:** the pull request of part 2 into `main`; then part 3,
-  `milestone/postgres-event-catalog` (steps 8 and 9: events, series, tiers, ticket types,
-  prices, tickets).
+- **In progress:** part 3 of M1, on `milestone/postgres-event-catalog` (steps 8 and 9: events,
+  series, tiers, ticket types, prices, tickets). Step 8 is being built in four stops: the event
+  queries, the event service and endpoints, the rules events bring to the venue tree, and series.
+- **Next:** step 8's event service and endpoints; its event queries are written.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -401,6 +401,16 @@ standing section.
   progress and is then refused, a lock-order test at four levels (both verified to fail when
   broken), the activation rule, a failing database, and every endpoint through the whole stack,
   including 2,000 seats in a 190 KB body.
+- **Step 8 (in progress, event queries written):** `internal/event/queries/events.sql`: create
+  (a draft, in a layout and its hall, optionally in a series), get, get-and-lock (`FOR UPDATE`),
+  list one status by start time in keyset pages (`events_status_starts_at_id_idx`), update a
+  draft (every changeable column, the layout and series included, compare-and-set on the
+  version and on `status = 'draft'`), and a delete that checks the version and refuses an
+  announced or cancelled event. Tests against real Postgres check each query, the constraint names
+  the service will map (`events_layout_id_fkey` for an unknown layout or a hall that isn't the
+  layout's, `events_series_id_fkey`, some of the time CHECKs), that two drafts can share an
+  evening, and deleting only before announcing. Still to come: the event service and endpoints,
+  the rules events bring to the venue tree, and series.
 
 ### Planned M1 endpoints
 

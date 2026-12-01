@@ -148,6 +148,11 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/seats/{id}` | `200` with the seat and its `ETag`, or `404` | **Read a seat.** |
 | PATCH | `/api/v1/admin/seats/{id}` | `200` with the changed seat and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a seat** (JSON Merge Patch) in a draft layout. Needs `If-Match`. |
 | DELETE | `/api/v1/admin/seats/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a seat** of a draft layout. Needs `If-Match`. |
+| POST | `/api/v1/admin/events` | `201` with the event (a `draft`), its `ETag` and a `Location` header, or `400` / `409` / `413` / `415` | **Create an event** in an active layout. |
+| GET | `/api/v1/admin/events?status=announced&limit=20&cursor=...` | `200` with one page of events, or `400` (bad `status`, `limit` or `cursor`) | **List events** of one status, by start time, page by page. |
+| GET | `/api/v1/admin/events/{id}` | `200` with the event and its `ETag`, or `404` | **Read an event**, of any status. |
+| PATCH | `/api/v1/admin/events/{id}` | `200` with the changed event and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a draft event** (JSON Merge Patch). Needs `If-Match`. |
+| DELETE | `/api/v1/admin/events/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete an event** that isn't announced yet. Needs `If-Match`. |
 
 ### Admin API
 
@@ -428,6 +433,46 @@ layout's version.
   capacity, not seats", also for its list: an empty list would read as "no seats yet"). Every change locks the venue, the hall, the layout and
   the section with shared locks, then the seat (`FOR UPDATE`) when it changes one.
 
+**Events** (M1 step 8; only drafts so far, the lifecycle comes in step 10) live at `/events`, not
+under their layout: they are looked for by date and status across venues, and a draft can move
+to another layout. The body names the layout:
+
+```json
+{"layout_id": "…", "name": "Duman", "description": "The 2027 tour.",
+ "starts_at": "2027-03-14T20:00:00+03:00", "ends_at": "2027-03-14T23:00:00+03:00",
+ "doors_open_at": "2027-03-14T19:00:00+03:00",
+ "hall_reserved_from": null, "hall_reserved_until": null,
+ "on_sale_at": "2027-03-01T10:00:00+03:00", "off_sale_at": null,
+ "currency": "TRY", "per_customer_limit": 6}
+```
+
+- **Times are RFC 3339 with their offset** ("2027-03-14T20:00:00+03:00"; one without is a 400
+  "must be a time like …"), so an instant never depends on the server's time zone. Responses give
+  every time in UTC (`Z`), to the microsecond, as stored; a client shows them in the venue's time
+  zone.
+- **The rules** (every problem at once, field by field, as the table's CHECKs have them): the
+  start is in the future; the end after the start; the doors open at the start or before; the
+  hall is reserved from at the doors (or the start) or before, until the end or after; sales open
+  before the start and close after they open, at the end at the latest; `currency` is three
+  capital letters (ISO 4217's shape); `per_customer_limit` is 1 or more. On PATCH the start must
+  be in the future only if it changes, so a draft whose date has passed can still be renamed.
+- **The layout must be active**, in an active hall and venue: a draft layout is a 409 "layout is
+  not active", an archived one the 409 of the topmost archived level. A `layout_id` no layout has
+  is a 400 (`layout_id`: "no layout has this id"): the body names it, so it is the body's
+  problem, not a missing resource. The hall is the layout's (`hall_id` is an unknown field), and
+  the layout's tree is locked with shared locks while it is checked, so it can't be deactivated or
+  archived before the event is stored.
+- **Two drafts can be on the same evening**: a draft doesn't take the hall's time slot (only
+  submitted, confirmed and announced events do, M1 step 10).
+- **Only drafts change here** (409 "event is not a draft: once submitted it changes through its
+  lifecycle"); a draft can move to another active layout, whose hall it then takes. `status` is an
+  unknown field: it changes only through the lifecycle's requests (M1 step 10).
+- **Delete** works until the event is announced, since nothing is sold before; an announced (or
+  cancelled) event is a 409 "event is announced: cancel it instead".
+- **The list** has one status at a time (`announced`, the default, like `active` for venues;
+  `draft`, `submitted`, `confirmed`, `cancelled`), by start time, in pages with a `next_cursor`
+  like the venue list.
+
 Errors from the admin API are **RFC 9457 Problem Details** with `Content-Type:
 application/problem+json`:
 
@@ -447,6 +492,7 @@ application/problem+json`:
 | `404` | no section has the id, or the id isn't a UUID (also for `/sections/{id}/seats`) | "section not found" |
 | `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
 | `404` | deleting a row the section has no seat in | "row not found in this section" |
+| `404` | no event has the id, or the id isn't a UUID | "event not found" |
 | `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
 | `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
 | `409` | creating, renaming or restoring a hall onto a name another active hall of the venue has (ignoring case) | "another hall of this venue already has this name" |
@@ -456,6 +502,9 @@ application/problem+json`:
 | `409` | creating rows of seats in, listing the seats of, or deleting a row of, a standing section | "section is standing: it has a capacity, not seats" |
 | `409` | creating seats, or changing a seat, onto a row and seat position another seat of the section has | "another seat of this section is already at this row and seat position" |
 | `409` | creating seats, or changing a seat, onto a row and seat label another seat of the section has (ignoring case) | "another seat of this section already has this row and seat label" |
+| `409` | creating an event in, or moving one to, a draft layout | "layout is not active" |
+| `409` | changing an event that isn't a draft | "event is not a draft: once submitted it changes through its lifecycle" |
+| `409` | deleting an announced or cancelled event | "event is announced: cancel it instead" |
 | `409` | creating, renaming or restoring a layout onto a name another layout of the hall has (ignoring case; archived layouts don't count) | "another layout of this hall already has this name" |
 | `409` | creating, changing or deleting a section, or seats, of an active layout | "layout is active: deactivate it first" |
 | `409` | creating or renaming a section onto a name another section of the layout has (ignoring case) | "another section of this layout already has this name" |

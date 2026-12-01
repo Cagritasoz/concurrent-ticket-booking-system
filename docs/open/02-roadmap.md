@@ -30,7 +30,8 @@
 - **In progress:** part 3 of M1, on `milestone/postgres-event-catalog` (steps 8 and 9: events,
   series, tiers, ticket types, prices, tickets). Step 8 is being built in four stops: the event
   queries, the event service and endpoints, the rules events bring to the venue tree, and series.
-- **Next:** step 8's event service and endpoints; its event queries are written.
+- **Next:** step 8's third stop, the rules events bring to the venue tree; draft events work end
+  to end.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -401,7 +402,7 @@ standing section.
   progress and is then refused, a lock-order test at four levels (both verified to fail when
   broken), the activation rule, a failing database, and every endpoint through the whole stack,
   including 2,000 seats in a 190 KB body.
-- **Step 8 (in progress, event queries written):** `internal/event/queries/events.sql`: create
+- **Step 8 (in progress, draft events end to end):** `internal/event/queries/events.sql`: create
   (a draft, in a layout and its hall, optionally in a series), get, get-and-lock (`FOR UPDATE`),
   list one status by start time in keyset pages (`events_status_starts_at_id_idx`), update a
   draft (every changeable column, the layout and series included, compare-and-set on the
@@ -409,8 +410,20 @@ standing section.
   announced or cancelled event. Tests against real Postgres check each query, the constraint names
   the service will map (`events_layout_id_fkey` for an unknown layout or a hall that isn't the
   layout's, `events_series_id_fkey`, some of the time CHECKs), that two drafts can share an
-  evening, and deleting only before announcing. Still to come: the event service and endpoints,
-  the rules events bring to the venue tree, and series.
+  evening, and deleting only before announcing. **Service and endpoints:**
+  `internal/event/event.go` (Event with every time in UTC, EventStatus, ErrEventNotFound,
+  ErrEventNotDraft, ErrEventAnnounced), `event_input.go` (the times checked against each other
+  field by field as the CHECKs have them, the start in the future on create and when it changes,
+  the currency's shape, every time stored to the microsecond) and `event_service.go`: Get, Create
+  (a draft in an active layout, its tree locked `FOR SHARE` by `lockActiveLayout`; an unknown
+  layout is a field error), List (one status by start time, keyset pages like venues), Update (a
+  draft; moving it locks the new layout's tree first, then the event `FOR UPDATE`) and Delete
+  (before announcing). Endpoints: `POST` and `GET /events`, `GET`, `PATCH` and `DELETE
+  /events/{id}`; times are RFC 3339 strings with an offset, parsed by the handler so a bad one is
+  a field error. Tests: every rule and refusal, a create that waits for a deactivation in
+  progress and is then refused (verified to fail without the check), ten concurrent updates with
+  one winner, a failing database, and every endpoint through the whole stack. Still to come: the
+  rules events bring to the venue tree, and series.
 
 ### Planned M1 endpoints
 
@@ -423,7 +436,7 @@ Paths are under `/api/v1/admin`. They are a plan and can change when each step i
 | 6c | `POST /halls/{id}/layouts`, `GET /halls/{id}/layouts`, `GET /layouts/{id}`, `PATCH /layouts/{id}`, `POST /layouts/{id}/activate`, `POST /layouts/{id}/deactivate`, `POST /layouts/{id}/archive`, `POST /layouts/{id}/restore`, `DELETE /layouts/{id}` | Manage a hall's layouts |
 | 6d | `POST /layouts/{id}/sections`, `GET /layouts/{id}/sections`, `GET /sections/{id}`, `PATCH /sections/{id}`, `DELETE /sections/{id}` | Manage a draft layout's sections; a section's kind is chosen at creation and never changes |
 | 7 | `POST /sections/{id}/seats`, `GET /sections/{id}/seats`, `DELETE /sections/{id}/seats?row={label}`, `GET /seats/{id}`, `PATCH /seats/{id}`, `DELETE /seats/{id}` | Manage a draft layout's seated sections' seats; `POST` creates whole rows at once, and a row is deleted at once |
-| 8 | `POST /events`, `GET /events`, `GET /events/{id}`, `PATCH /events/{id}`, `DELETE /events/{id}` | Manage events; only drafts can be deleted |
+| 8 | `POST /events`, `GET /events`, `GET /events/{id}`, `PATCH /events/{id}`, `DELETE /events/{id}` | Manage draft events; events that aren't announced can be deleted |
 | 8 | `POST /series`, `GET /series/{id}`, `PATCH /series/{id}`, `GET /series/{id}/events`, `DELETE /series/{id}` | Manage event series; an event joins or leaves one through `series_id` in `PATCH /events/{id}`; only an empty series can be deleted |
 | 9 | `POST /events/{id}/tiers`, `GET /events/{id}/tiers`, `PATCH /tiers/{id}`, `DELETE /tiers/{id}` | Manage an event's ticket tiers |
 | 10 | `POST /events/{id}/submit`, `POST /events/{id}/confirm`, `POST /events/{id}/decline`, `POST /events/{id}/withdraw`, `POST /events/{id}/announce`, `POST /events/{id}/reschedule`, `GET /events/{id}/tickets` | Take an event through its lifecycle and list its tickets |

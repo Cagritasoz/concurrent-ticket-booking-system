@@ -33,7 +33,8 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeValidationProblem(c, invalid.Fields)
 	case errors.Is(err, event.ErrVenueNotFound), errors.Is(err, event.ErrHallNotFound),
 		errors.Is(err, event.ErrLayoutNotFound), errors.Is(err, event.ErrSectionNotFound),
-		errors.Is(err, event.ErrSeatNotFound), errors.Is(err, event.ErrSeatRowNotFound):
+		errors.Is(err, event.ErrSeatNotFound), errors.Is(err, event.ErrSeatRowNotFound),
+		errors.Is(err, event.ErrEventNotFound):
 		writeProblem(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, event.ErrVersionMismatch):
 		writeProblem(c, http.StatusPreconditionFailed, versionMismatchDetail)
@@ -68,6 +69,10 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "another seat of this section is already at this row and seat position")
 	case errors.Is(err, event.ErrSeatLabelTaken):
 		writeProblem(c, http.StatusConflict, "another seat of this section already has this row and seat label")
+	case errors.Is(err, event.ErrEventNotDraft):
+		writeProblem(c, http.StatusConflict, "event is not a draft: once submitted it changes through its lifecycle")
+	case errors.Is(err, event.ErrEventAnnounced):
+		writeProblem(c, http.StatusConflict, "event is announced: cancel it instead")
 	default: // Handle unexpected errors.
 		logger.ErrorContext(c.Request.Context(), "request failed", "error", err)
 		writeProblem(c, http.StatusInternalServerError, "")

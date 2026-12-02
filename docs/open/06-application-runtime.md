@@ -276,16 +276,16 @@ can't be changed (409); restore it first. The answer is `200` with the venue as 
 successful PATCH raises the version and sets `updated_at`, even `{}`.
 
 **Archiving and restoring:** `POST /api/v1/admin/venues/{id}/archive` and `.../restore`, with
-`If-Match` and no body. Archiving keeps the venue for history (once events exist, past events
-point at it) but hides it from the default list and closes it to changes; restoring makes it
-active again. Each raises the version. Archiving an archived venue, or restoring an active one,
-is a 409.
+`If-Match` and no body. Archiving keeps the venue for history (past events point at it) but
+hides it from the default list and closes it to changes; restoring makes it active again. Each
+raises the version. Archiving an archived venue, or restoring an active one, is a 409, and so is
+archiving one while an upcoming event is held in it (see "Events and the venue tree" below).
 
 **Deleting a venue:** `DELETE /api/v1/admin/venues/{id}` with `If-Match` answers `204 No
 Content`; a venue that doesn't exist (also one just deleted) is a `404`. Active and archived
-venues can be deleted while nothing uses them; once events exist (M1 step 8), a venue that any
-event uses can only be archived. The venue's halls, their layouts and sections are deleted with
-it, by the database (`ON DELETE CASCADE`).
+venues can be deleted while nothing uses them; a venue any event is in, a draft too, can only be
+archived (409). The venue's halls, their layouts and sections are deleted with it, by the
+database (`ON DELETE CASCADE`).
 
 **Creating a hall:** `POST /api/v1/admin/venues/{id}/halls` with a body such as
 `{"name": "Turkcell Stage", "description": "Entrance through Gate B.", "capacity": 2500}`.
@@ -320,8 +320,7 @@ it first"), even when `If-Match` is also out of date: the ETag covers only the h
 values (archiving the venue doesn't change it), so reading the hall again wouldn't help. Its own
 status isn't written when the venue is archived, so restoring the venue brings back exactly the
 halls that were active before. **Deleting a hall** (`204`) also deletes
-its layouts, their sections and seats; once events exist (M1 step 8), a hall any event uses can
-only be archived.
+its layouts, their sections and seats; a hall any event is in can only be archived (409).
 
 **Layouts** are nested the same way, one level down: `POST /halls/{id}/layouts` creates one and
 `GET /halls/{id}/layouts` lists them; after that a layout is named by its own id
@@ -342,8 +341,8 @@ draft ──activate──> active ──deactivate──> draft        draft or
 - **Sections and seats change only while the layout is a draft** (M1 steps 6d and 7), so an
   active layout is always one that passed activate's checks. **Deactivate** takes an active
   layout back to a draft to change them, and activate checks it again; deactivating a draft is a
-  409 "layout is not active". Once events exist (M1 step 8), a layout events use can't be
-  deactivated.
+  409 "layout is not active". A layout with an event past the draft stage can't be deactivated
+  (see "Events and the venue tree" below).
 - **Archive** works from a draft or an active layout. **Restore** always brings a layout back as
   a `draft`, whatever it was before: it is offered for events again only after a deliberate
   activate, which runs its checks again. An archived layout can't be changed, activated or
@@ -361,7 +360,7 @@ another layout of the hall has (ignoring case; drafts and active layouts count, 
 don't) is a 409 on create, rename and restore, decided by the unique index as for halls. Every
 change locks the venue and then the hall with shared locks (`FOR SHARE`), then the layout (`FOR
 UPDATE`), the parent before the child. **Deleting a layout** (`204`) also deletes its sections and
-their seats; once events exist (M1 step 8), a layout any event uses can only be archived.
+their seats; a layout any event is in can only be archived (409).
 
 **Sections** are nested one level further: `POST /layouts/{id}/sections` creates one and `GET
 /layouts/{id}/sections` lists them; after that a section is `/sections/{id}`. A section has no
@@ -473,6 +472,21 @@ to another layout. The body names the layout:
   `draft`, `submitted`, `confirmed`, `cancelled`), by start time, in pages with a `next_cursor`
   like the venue list.
 
+**Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
+layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
+yet (the hall reservation's end when there is one, else the show's); drafts never count.
+
+| What | Refused while | 409 |
+|---|---|---|
+| Deleting a venue, hall or layout | any event is in it, a draft too | "events are in it: archive it instead, or delete its draft events first" |
+| Archiving a venue, hall or layout | an upcoming event is held in it (past and cancelled ones don't block it: archiving keeps history) | "it has upcoming events: they must take place or be cancelled first" |
+| Deactivating a layout | any event of it has left the draft stage, past and cancelled ones too (the venue was asked for this setup, or agreed and it is frozen; a copy changes it, M1 step 11) | "layout has events past the draft stage: it can't go back to a draft" |
+| Changing a venue's address, location or time zone | a confirmed event is in it (confirmed, announced or cancelled, past ones too); its name and description still change | "venue's address, location and time zone can't change: confirmed events are in it (a venue that moves is a new venue)" |
+
+Each check runs with the row being changed locked (`FOR UPDATE`; archiving a venue now locks it
+too), and the lifecycle's steps (M1 step 10) will lock the event's tree with shared locks, so a
+check and a submit or confirm can't pass each other.
+
 Errors from the admin API are **RFC 9457 Problem Details** with `Content-Type:
 application/problem+json`:
 
@@ -505,6 +519,10 @@ application/problem+json`:
 | `409` | creating an event in, or moving one to, a draft layout | "layout is not active" |
 | `409` | changing an event that isn't a draft | "event is not a draft: once submitted it changes through its lifecycle" |
 | `409` | deleting an announced or cancelled event | "event is announced: cancel it instead" |
+| `409` | deleting a venue, hall or layout any event is in | "events are in it: archive it instead, or delete its draft events first" |
+| `409` | archiving a venue, hall or layout while an upcoming event is held in it | "it has upcoming events: they must take place or be cancelled first" |
+| `409` | deactivating a layout with an event past the draft stage | "layout has events past the draft stage: it can't go back to a draft" |
+| `409` | changing a venue's address, location or time zone once a confirmed event is in it | "venue's address, location and time zone can't change: confirmed events are in it (a venue that moves is a new venue)" |
 | `409` | creating, renaming or restoring a layout onto a name another layout of the hall has (ignoring case; archived layouts don't count) | "another layout of this hall already has this name" |
 | `409` | creating, changing or deleting a section, or seats, of an active layout | "layout is active: deactivate it first" |
 | `409` | creating or renaming a section onto a name another section of the layout has (ignoring case) | "another section of this layout already has this name" |

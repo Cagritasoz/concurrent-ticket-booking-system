@@ -30,8 +30,8 @@
 - **In progress:** part 3 of M1, on `milestone/postgres-event-catalog` (steps 8 and 9: events,
   series, tiers, ticket types, prices, tickets). Step 8 is being built in four stops: the event
   queries, the event service and endpoints, the rules events bring to the venue tree, and series.
-- **Next:** step 8's third stop, the rules events bring to the venue tree; draft events work end
-  to end.
+- **Next:** step 8's last stop, event series; draft events and the rules they bring to the venue
+  tree are done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -422,8 +422,17 @@ standing section.
   /events/{id}`; times are RFC 3339 strings with an offset, parsed by the handler so a bad one is
   a field error. Tests: every rule and refusal, a create that waits for a deactivation in
   progress and is then refused (verified to fail without the check), ten concurrent updates with
-  one winner, a failing database, and every endpoint through the whole stack. Still to come: the
-  rules events bring to the venue tree, and series.
+  one winner, a failing database, and every endpoint through the whole stack. **The venue tree's
+  rules:** five queries ask the tree's questions (`LayoutHasEventsPastDraft`,
+  `LayoutHasUpcomingEvents`, `HallHasUpcomingEvents`, `VenueHasUpcomingEvents`,
+  `VenueHasConfirmedEvents`); deleting a venue, hall or layout any event is in is
+  `ErrUsedByEvents` (the cascade meets `events_layout_id_fkey`), archiving one with an upcoming
+  event `ErrHasUpcomingEvents` (a venue's archive is now a locked transaction, not a single
+  statement), deactivating a layout with an event past the draft stage
+  `ErrLayoutHasEventsPastDraft`, and changing the place of a venue with a confirmed event
+  `ErrVenuePlaceLocked`. Tests: each query against the clock, each rule at every level of the
+  tree (two of them verified to fail when broken), and the 409s through the whole stack. Still to
+  come: series.
 
 ### Planned M1 endpoints
 

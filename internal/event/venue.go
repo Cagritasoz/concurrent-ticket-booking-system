@@ -21,6 +21,11 @@ var (
 	ErrVenueArchived = errors.New("venue is archived")
 	// ErrVenueNotArchived: the venue is active, so there is nothing to restore.
 	ErrVenueNotArchived = errors.New("venue is not archived")
+	// ErrVenuePlaceLocked: a confirmed event (confirmed, announced or cancelled, past ones too) is
+	// in the venue, so its place (address, location, time zone) can't change: those events took
+	// place there, or will, and their times are shown in that zone. Its name and description still
+	// can (a sponsor's rename); a venue that moves is a new venue.
+	ErrVenuePlaceLocked = errors.New("venue's place is locked by its confirmed events")
 )
 
 // VenueStatus is where a venue is in its life. Venues are created active.

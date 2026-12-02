@@ -13,6 +13,18 @@ import (
 // error, so httpapi needs one rule for all of them.
 var ErrVersionMismatch = errors.New("version mismatch: changed since it was read")
 
+// The errors events bring to the venue tree, shared by venues, halls and layouts like
+// ErrVersionMismatch. httpapi turns both into 409 Conflict.
+var (
+	// ErrHasUpcomingEvents: archiving is refused while an upcoming event (submitted, confirmed or
+	// announced, and not yet over) is held there: it must take place or be cancelled first. Past
+	// and cancelled events don't block it, since archiving keeps their history.
+	ErrHasUpcomingEvents = errors.New("has upcoming events")
+	// ErrUsedByEvents: deleting is refused while any event, a draft too, is in it (the events'
+	// foreign key has no ON DELETE): archive it instead, or delete the drafts first.
+	ErrUsedByEvents = errors.New("used by events")
+)
+
 // toVersion converts a version a caller passed into the column's type, a Postgres integer
 // (int32). Versions start at 1, so a value outside 1..MaxInt32 can't be the current version of
 // anything; it becomes 0, which no row has, and the query's normal "no match" handling reports

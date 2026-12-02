@@ -205,6 +205,65 @@ func (q *Queries) GetEventForUpdate(ctx context.Context, id uuid.UUID) (Event, e
 	return i, err
 }
 
+const hallHasUpcomingEvents = `-- name: HallHasUpcomingEvents :one
+SELECT EXISTS (
+    SELECT 1 FROM events
+    WHERE hall_id = $1
+      AND status IN ('submitted', 'confirmed', 'announced')
+      AND coalesce(hall_reserved_until, ends_at) > now()
+)
+`
+
+// HallHasUpcomingEvents is LayoutHasUpcomingEvents for every layout of a hall. The no-overlap
+// rule's GiST index (hall_id first) finds the hall's events.
+func (q *Queries) HallHasUpcomingEvents(ctx context.Context, hallID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hallHasUpcomingEvents, hallID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const layoutHasEventsPastDraft = `-- name: LayoutHasEventsPastDraft :one
+
+SELECT EXISTS (
+    SELECT 1 FROM events WHERE layout_id = $1 AND status <> 'draft'
+)
+`
+
+// The questions the venue tree asks about its events (M1 step 8). Each is a yes or no, answered
+// from the first matching row. "Upcoming" means held, or still to be held: submitted, confirmed
+// or announced, and not yet over (the hall reservation's end when there is one, else the show's).
+// Drafts never count: they hold nothing, and can't be submitted while their layout isn't active.
+// LayoutHasEventsPastDraft reports whether any event of the layout has left the draft stage:
+// submitted, confirmed, announced or cancelled, past ones too. Deactivating the layout is
+// refused then: a submitted event asks the venue for this exact setup, and from confirmed on the
+// layout is frozen for good (sold tickets point at its seats); a copy changes it (M1 step 11).
+// events_layout_id_starts_at_idx finds the layout's events.
+func (q *Queries) LayoutHasEventsPastDraft(ctx context.Context, layoutID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, layoutHasEventsPastDraft, layoutID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const layoutHasUpcomingEvents = `-- name: LayoutHasUpcomingEvents :one
+SELECT EXISTS (
+    SELECT 1 FROM events
+    WHERE layout_id = $1
+      AND status IN ('submitted', 'confirmed', 'announced')
+      AND coalesce(hall_reserved_until, ends_at) > now()
+)
+`
+
+// LayoutHasUpcomingEvents reports whether the layout has an upcoming event. Archiving it is
+// refused then; past and cancelled events don't block it, since archiving keeps their history.
+func (q *Queries) LayoutHasUpcomingEvents(ctx context.Context, layoutID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, layoutHasUpcomingEvents, layoutID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listEvents = `-- name: ListEvents :many
 SELECT id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at FROM events
 WHERE status = $1
@@ -373,4 +432,42 @@ func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) (Event
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const venueHasConfirmedEvents = `-- name: VenueHasConfirmedEvents :one
+SELECT EXISTS (
+    SELECT 1 FROM events e
+    JOIN halls h ON h.id = e.hall_id
+    WHERE h.venue_id = $1
+      AND e.status IN ('confirmed', 'announced', 'cancelled')
+)
+`
+
+// VenueHasConfirmedEvents reports whether any event of the venue's halls was ever confirmed (it
+// is confirmed, announced or cancelled now, past ones too). The venue's place (its address,
+// location and time zone) can't change then: those events took place, or will, at that address,
+// and their times are shown in that time zone. A venue that moves is a new venue.
+func (q *Queries) VenueHasConfirmedEvents(ctx context.Context, venueID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, venueHasConfirmedEvents, venueID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const venueHasUpcomingEvents = `-- name: VenueHasUpcomingEvents :one
+SELECT EXISTS (
+    SELECT 1 FROM events e
+    JOIN halls h ON h.id = e.hall_id
+    WHERE h.venue_id = $1
+      AND e.status IN ('submitted', 'confirmed', 'announced')
+      AND coalesce(e.hall_reserved_until, e.ends_at) > now()
+)
+`
+
+// VenueHasUpcomingEvents is HallHasUpcomingEvents for every hall of a venue.
+func (q *Queries) VenueHasUpcomingEvents(ctx context.Context, venueID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, venueHasUpcomingEvents, venueID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

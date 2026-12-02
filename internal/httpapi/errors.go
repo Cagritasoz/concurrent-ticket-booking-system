@@ -73,6 +73,15 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "event is not a draft: once submitted it changes through its lifecycle")
 	case errors.Is(err, event.ErrEventAnnounced):
 		writeProblem(c, http.StatusConflict, "event is announced: cancel it instead")
+	case errors.Is(err, event.ErrHasUpcomingEvents):
+		writeProblem(c, http.StatusConflict, "it has upcoming events: they must take place or be cancelled first")
+	case errors.Is(err, event.ErrUsedByEvents):
+		writeProblem(c, http.StatusConflict, "events are in it: archive it instead, or delete its draft events first")
+	case errors.Is(err, event.ErrLayoutHasEventsPastDraft):
+		writeProblem(c, http.StatusConflict, "layout has events past the draft stage: it can't go back to a draft")
+	case errors.Is(err, event.ErrVenuePlaceLocked):
+		writeProblem(c, http.StatusConflict,
+			"venue's address, location and time zone can't change: confirmed events are in it (a venue that moves is a new venue)")
 	default: // Handle unexpected errors.
 		logger.ErrorContext(c.Request.Context(), "request failed", "error", err)
 		writeProblem(c, http.StatusInternalServerError, "")

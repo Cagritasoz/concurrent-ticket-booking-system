@@ -83,3 +83,60 @@ RETURNING *;
 -- tell the cases apart.
 DELETE FROM events
 WHERE id = @id AND version = @version AND status IN ('draft', 'submitted', 'confirmed');
+
+-- The questions the venue tree asks about its events (M1 step 8). Each is a yes or no, answered
+-- from the first matching row. "Upcoming" means held, or still to be held: submitted, confirmed
+-- or announced, and not yet over (the hall reservation's end when there is one, else the show's).
+-- Drafts never count: they hold nothing, and can't be submitted while their layout isn't active.
+
+-- name: LayoutHasEventsPastDraft :one
+-- LayoutHasEventsPastDraft reports whether any event of the layout has left the draft stage:
+-- submitted, confirmed, announced or cancelled, past ones too. Deactivating the layout is
+-- refused then: a submitted event asks the venue for this exact setup, and from confirmed on the
+-- layout is frozen for good (sold tickets point at its seats); a copy changes it (M1 step 11).
+-- events_layout_id_starts_at_idx finds the layout's events.
+SELECT EXISTS (
+    SELECT 1 FROM events WHERE layout_id = @layout_id AND status <> 'draft'
+);
+
+-- name: LayoutHasUpcomingEvents :one
+-- LayoutHasUpcomingEvents reports whether the layout has an upcoming event. Archiving it is
+-- refused then; past and cancelled events don't block it, since archiving keeps their history.
+SELECT EXISTS (
+    SELECT 1 FROM events
+    WHERE layout_id = @layout_id
+      AND status IN ('submitted', 'confirmed', 'announced')
+      AND coalesce(hall_reserved_until, ends_at) > now()
+);
+
+-- name: HallHasUpcomingEvents :one
+-- HallHasUpcomingEvents is LayoutHasUpcomingEvents for every layout of a hall. The no-overlap
+-- rule's GiST index (hall_id first) finds the hall's events.
+SELECT EXISTS (
+    SELECT 1 FROM events
+    WHERE hall_id = @hall_id
+      AND status IN ('submitted', 'confirmed', 'announced')
+      AND coalesce(hall_reserved_until, ends_at) > now()
+);
+
+-- name: VenueHasUpcomingEvents :one
+-- VenueHasUpcomingEvents is HallHasUpcomingEvents for every hall of a venue.
+SELECT EXISTS (
+    SELECT 1 FROM events e
+    JOIN halls h ON h.id = e.hall_id
+    WHERE h.venue_id = @venue_id
+      AND e.status IN ('submitted', 'confirmed', 'announced')
+      AND coalesce(e.hall_reserved_until, e.ends_at) > now()
+);
+
+-- name: VenueHasConfirmedEvents :one
+-- VenueHasConfirmedEvents reports whether any event of the venue's halls was ever confirmed (it
+-- is confirmed, announced or cancelled now, past ones too). The venue's place (its address,
+-- location and time zone) can't change then: those events took place, or will, at that address,
+-- and their times are shown in that time zone. A venue that moves is a new venue.
+SELECT EXISTS (
+    SELECT 1 FROM events e
+    JOIN halls h ON h.id = e.hall_id
+    WHERE h.venue_id = @venue_id
+      AND e.status IN ('confirmed', 'announced', 'cancelled')
+);

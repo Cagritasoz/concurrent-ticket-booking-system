@@ -2,6 +2,7 @@ package eventdb_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 	"uuid"
@@ -337,4 +338,98 @@ func equalTimePtr(a, b *time.Time) bool {
 		return a == b
 	}
 	return a.Equal(*b)
+}
+
+// eventAt returns the parameters of a minimal event in the layout from start to end.
+func eventAt(layout eventdb.Layout, name string, start, end time.Time) eventdb.CreateEventParams {
+	return eventdb.CreateEventParams{
+		LayoutID: layout.ID, HallID: layout.HallID, Name: name, StartsAt: start, EndsAt: end, Currency: "TRY",
+	}
+}
+
+// The questions the venue tree asks about its events. "Upcoming" is submitted, confirmed or
+// announced, and not over yet (the hall reservation's end when there is one); drafts never count.
+func TestTreeEventQueries(t *testing.T) {
+	pool := newPool(t)
+	q := eventdb.New(pool)
+	now := time.Now()
+	layout := newDraftLayout(t, pool)
+	hall, err := q.GetHall(t.Context(), layout.HallID)
+	if err != nil {
+		t.Fatalf("GetHall: %v", err)
+	}
+	ask := func() map[string]bool {
+		t.Helper()
+		answers := map[string]bool{}
+		for name, f := range map[string]func() (bool, error){
+			"layout past draft":    func() (bool, error) { return q.LayoutHasEventsPastDraft(t.Context(), layout.ID) },
+			"layout upcoming":      func() (bool, error) { return q.LayoutHasUpcomingEvents(t.Context(), layout.ID) },
+			"hall upcoming":        func() (bool, error) { return q.HallHasUpcomingEvents(t.Context(), hall.ID) },
+			"venue upcoming":       func() (bool, error) { return q.VenueHasUpcomingEvents(t.Context(), hall.VenueID) },
+			"venue ever confirmed": func() (bool, error) { return q.VenueHasConfirmedEvents(t.Context(), hall.VenueID) },
+		} {
+			answer, err := f()
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			answers[name] = answer
+		}
+		return answers
+	}
+	check := func(step string, want map[string]bool) {
+		t.Helper()
+		if got := ask(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\ngot  %v\nwant %v", step, got, want)
+		}
+	}
+	answers := func(pastDraft, upcoming, confirmed bool) map[string]bool {
+		return map[string]bool{"layout past draft": pastDraft, "layout upcoming": upcoming,
+			"hall upcoming": upcoming, "venue upcoming": upcoming, "venue ever confirmed": confirmed}
+	}
+
+	// Another venue's events never count.
+	elsewhere := newDraftLayout(t, pool)
+	setEventStatus(t, pool, createEvent(t, q, eventAt(elsewhere, "elsewhere", now.Add(24*time.Hour), now.Add(27*time.Hour))).ID, "announced")
+	check("nothing yet", answers(false, false, false))
+
+	createEvent(t, q, eventAt(layout, "draft", now.Add(24*time.Hour), now.Add(27*time.Hour)))
+	check("a draft", answers(false, false, false))
+
+	past := createEvent(t, q, eventAt(layout, "past", now.Add(-72*time.Hour), now.Add(-69*time.Hour)))
+	setEventStatus(t, pool, past.ID, "announced")
+	check("an announced event that is over", answers(true, false, true))
+
+	// Over as a show, but the hall is still being cleared: still upcoming.
+	clearing := eventAt(layout, "clearing", now.Add(-3*time.Hour), now.Add(-time.Hour))
+	clearing.HallReservedUntil = new(now.Add(time.Hour))
+	clearingEvent := createEvent(t, q, clearing)
+	setEventStatus(t, pool, clearingEvent.ID, "confirmed")
+	check("a confirmed event whose hall is still reserved", answers(true, true, true))
+	if _, err := q.DeleteEvent(t.Context(), eventdb.DeleteEventParams{ID: clearingEvent.ID, Version: clearingEvent.Version}); err != nil {
+		t.Fatalf("DeleteEvent: %v", err)
+	}
+
+	cancelled := createEvent(t, q, eventAt(layout, "cancelled", now.Add(48*time.Hour), now.Add(51*time.Hour)))
+	setEventStatus(t, pool, cancelled.ID, "cancelled")
+	check("a cancelled future event", answers(true, false, true))
+
+	submitted := createEvent(t, q, eventAt(layout, "submitted", now.Add(96*time.Hour), now.Add(99*time.Hour)))
+	setEventStatus(t, pool, submitted.ID, "submitted")
+	check("a submitted future event", answers(true, true, true))
+}
+
+// A submitted event alone doesn't lock the venue's place: the venue hasn't agreed yet.
+func TestVenueHasConfirmedEvents_NotForSubmittedOnes(t *testing.T) {
+	pool := newPool(t)
+	q := eventdb.New(pool)
+	layout := newDraftLayout(t, pool)
+	hall, err := q.GetHall(t.Context(), layout.HallID)
+	if err != nil {
+		t.Fatalf("GetHall: %v", err)
+	}
+	setEventStatus(t, pool, createEvent(t, q, eventIn(layout, "submitted", 14)).ID, "submitted")
+
+	if confirmed, err := q.VenueHasConfirmedEvents(t.Context(), hall.VenueID); err != nil || confirmed {
+		t.Errorf("got %v, %v; want false", confirmed, err)
+	}
 }

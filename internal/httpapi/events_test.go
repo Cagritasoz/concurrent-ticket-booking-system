@@ -309,3 +309,39 @@ func TestEvent_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		t.Errorf("the error isn't logged:\n%s", logs.String())
 	}
 }
+
+// The rules events bring to the venue tree, through the whole stack: each refusal is a 409 that
+// says what to do instead.
+func TestTreeRules_AreConflictsWithAWayOut(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	layout := newActiveLayout(t, router, pool)
+	id := postEvent(t, router, eventJSON(layout.ID, "Duman", 14))
+	layoutURL, hallURL := layoutPath(layout.ID), hallPath(layout.HallID)
+	venueURL := venuesPath + "/" + func() string {
+		var venueID string
+		if err := pool.QueryRow(t.Context(), "SELECT venue_id FROM halls WHERE id = $1", layout.HallID).Scan(&venueID); err != nil {
+			t.Fatalf("venue of the hall: %v", err)
+		}
+		return venueID
+	}()
+
+	// Any event, a draft too, keeps what it is in from being deleted.
+	checkProblem(t, sendIfMatch(t, router, http.MethodDelete, layoutURL, `"2"`, "", ""), http.StatusConflict,
+		problemJSON(409, "events are in it: archive it instead, or delete its draft events first", layoutURL))
+
+	// Once the venue confirmed it, the event blocks going back to a draft, archiving while it is
+	// ahead, and moving the venue.
+	if _, err := pool.Exec(t.Context(), `UPDATE events SET status = 'confirmed', submitted_at = now(),
+		confirmed_at = now(), version = 2 WHERE id = $1`, id); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	checkProblem(t, action(t, router, layoutURL, "deactivate", `"2"`), http.StatusConflict,
+		problemJSON(409, "layout has events past the draft stage: it can't go back to a draft", layoutURL+"/deactivate"))
+	checkProblem(t, action(t, router, hallURL, "archive", `"1"`), http.StatusConflict,
+		problemJSON(409, "it has upcoming events: they must take place or be cancelled first", hallURL+"/archive"))
+	checkProblem(t, patch(t, router, venueURL, `"1"`, `{"address": {"city": "Ankara"}}`), http.StatusConflict,
+		problemJSON(409, "venue's address, location and time zone can't change: confirmed events are in it (a venue that moves is a new venue)", venueURL))
+	if rec := patch(t, router, venueURL, `"1"`, `{"name": "Zorlu PSM – Sponsor Stage"}`); rec.Code != http.StatusOK {
+		t.Errorf("rename the venue: got %d, want 200\n%s", rec.Code, rec.Body)
+	}
+}

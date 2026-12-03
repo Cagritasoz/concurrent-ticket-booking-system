@@ -167,9 +167,8 @@ func (s *HallService) Update(ctx context.Context, id uuid.UUID, version int, cha
 }
 
 // Archive moves an active hall to archived and returns it as stored. It fails with
-// ErrHallNotFound, ErrVersionMismatch, ErrVenueArchived, or ErrHallArchived if it already is.
-//
-// In the future, archiving will also check that no upcoming event uses the hall (M1 step 8).
+// ErrHallNotFound, ErrVersionMismatch, ErrVenueArchived, ErrHallArchived if it already is, or
+// ErrHasUpcomingEvents while an upcoming event is held in it (checked with the hall locked).
 func (s *HallService) Archive(ctx context.Context, id uuid.UUID, version int) (Hall, error) {
 	return s.setStatus(ctx, id, version, HallActive, HallArchived)
 }
@@ -193,6 +192,15 @@ func (s *HallService) setStatus(ctx context.Context, id uuid.UUID, version int, 
 				return eventdb.Hall{}, ErrHallArchived
 			}
 			return eventdb.Hall{}, ErrHallNotArchived
+		}
+		if to == HallArchived {
+			upcoming, err := q.HallHasUpcomingEvents(ctx, id)
+			if err != nil {
+				return eventdb.Hall{}, fmt.Errorf("check events of hall %s: %w", id, err)
+			}
+			if upcoming {
+				return eventdb.Hall{}, ErrHasUpcomingEvents
+			}
 		}
 		updated, err := q.SetHallStatus(ctx, eventdb.SetHallStatusParams{
 			ID: id, Version: row.Version, FromStatus: string(from), ToStatus: string(to),
@@ -275,15 +283,18 @@ func (s *HallService) change(ctx context.Context, id uuid.UUID, version int,
 }
 
 // Delete removes the hall with this id, and with it its layouts, their sections and seats. It
-// fails with ErrHallNotFound, or ErrVersionMismatch if the hall changed since the caller read it.
-// Archived halls, and halls of an archived venue, can be deleted too: like an archived venue,
-// they are deleted while nothing uses them. Once events exist (M1 step 8), a hall that any event
-// uses can't be deleted, only archived.
+// fails with ErrHallNotFound, ErrVersionMismatch if the hall changed since the caller read it, or
+// ErrUsedByEvents if any event, a draft too, is in it: archive it instead. Archived halls, and
+// halls of an archived venue, can be deleted too: like an archived venue, they are deleted while
+// nothing uses them.
 //
 // It is one compare-and-set statement, like VenueService.Delete, with no venue lock: deleting a
 // hall doesn't depend on the venue's state, and the statement locks only the hall's row.
 func (s *HallService) Delete(ctx context.Context, id uuid.UUID, version int) error {
 	deleted, err := s.queries.DeleteHall(ctx, eventdb.DeleteHallParams{ID: id, Version: toVersion(version)})
+	if usedByEvents(err) {
+		return ErrUsedByEvents
+	}
 	if err != nil {
 		return fmt.Errorf("delete hall %s: %w", id, err)
 	}

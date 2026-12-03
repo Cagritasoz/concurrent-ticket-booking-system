@@ -21,8 +21,14 @@ var (
 	ErrLayoutNotArchived = errors.New("layout is not archived")
 	// ErrLayoutAlreadyActive: only a draft can be activated, and this layout already is active.
 	ErrLayoutAlreadyActive = errors.New("layout is already active")
-	// ErrLayoutNotActive: only an active layout can be deactivated, and this one is a draft.
+	// ErrLayoutNotActive: the layout is a draft, so it can't be deactivated, and no event can be
+	// created in it or moved to it.
 	ErrLayoutNotActive = errors.New("layout is not active")
+	// ErrLayoutHasEventsPastDraft: an event of the layout has left the draft stage (submitted,
+	// confirmed, announced or cancelled, past ones too), so the layout can't go back to a draft:
+	// the venue was asked for this setup, or agreed to it and it is frozen. A copy changes it (M1
+	// step 11).
+	ErrLayoutHasEventsPastDraft = errors.New("layout has events past the draft stage")
 	// ErrLayoutHasNoSections: a layout needs at least one section to be activated, since an event
 	// is sold in its sections.
 	ErrLayoutHasNoSections = errors.New("layout has no sections")

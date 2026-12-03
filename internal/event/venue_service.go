@@ -177,13 +177,26 @@ func (s *VenueService) Update(ctx context.Context, id uuid.UUID, version int, ch
 			return ErrVenueArchived
 		}
 
-		in := toVenue(row).input()
+		current := toVenue(row).input()
+		in := current
 		if err := change(&in); err != nil {
 			return err
 		}
 		in, err = in.clean()
 		if err != nil {
 			return err
+		}
+		// The place is locked once a confirmed event is in the venue. Checked while the venue
+		// is locked: confirming an event (M1 step 10) locks it too (FOR SHARE), so the two can't
+		// pass each other.
+		if !samePlace(current, in) {
+			confirmed, err := q.VenueHasConfirmedEvents(ctx, id)
+			if err != nil {
+				return fmt.Errorf("check events of venue %s: %w", id, err)
+			}
+			if confirmed {
+				return ErrVenuePlaceLocked
+			}
 		}
 
 		// The row is locked and was just checked, so UpdateVenue's own WHERE (id, version,
@@ -202,9 +215,51 @@ func (s *VenueService) Update(ctx context.Context, id uuid.UUID, version int, ch
 }
 
 // Archive moves an active venue to archived and returns it as stored. It fails with
-// ErrVenueNotFound, ErrVersionMismatch, or ErrVenueArchived if it already is.
+// ErrVenueNotFound, ErrVersionMismatch, ErrVenueArchived if it already is, or
+// ErrHasUpcomingEvents while an upcoming event is held in one of its halls.
+//
+// Unlike Restore it isn't a single compare-and-set statement: the events are checked first,
+// with the venue locked (FOR UPDATE), so the answer still holds when the status changes.
+// Submitting an event (M1 step 10) locks the venue with a shared lock, so the two wait for each
+// other instead of passing.
 func (s *VenueService) Archive(ctx context.Context, id uuid.UUID, version int) (Venue, error) {
-	return s.setStatus(ctx, id, version, VenueActive, VenueArchived)
+	expected := toVersion(version)
+	var archived Venue
+	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		row, err := q.GetVenueForUpdate(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrVenueNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock venue %s: %w", id, err)
+		}
+		if row.Version != expected {
+			return ErrVersionMismatch
+		}
+		if VenueStatus(row.Status) == VenueArchived {
+			return ErrVenueArchived
+		}
+		upcoming, err := q.VenueHasUpcomingEvents(ctx, id)
+		if err != nil {
+			return fmt.Errorf("check events of venue %s: %w", id, err)
+		}
+		if upcoming {
+			return ErrHasUpcomingEvents
+		}
+		row, err = q.SetVenueStatus(ctx, eventdb.SetVenueStatusParams{
+			ID: id, Version: expected, FromStatus: string(VenueActive), ToStatus: string(VenueArchived),
+		})
+		if err != nil {
+			return fmt.Errorf("archive venue %s: %w", id, err) // the row is locked and was just checked
+		}
+		archived = toVenue(row)
+		return nil
+	})
+	if err != nil {
+		return Venue{}, err
+	}
+	return archived, nil
 }
 
 // Restore moves an archived venue back to active and returns it as stored. It fails with
@@ -216,9 +271,7 @@ func (s *VenueService) Restore(ctx context.Context, id uuid.UUID, version int) (
 // setStatus changes the status with one compare-and-set statement: it matches only a venue that
 // still has this version and the from status. That is enough on its own, without a transaction
 // or a lock, because Postgres runs a single UPDATE atomically. Only when nothing matched does it
-// read the venue, to tell the caller why.
-//
-// In the future, archiving will also check that no upcoming event uses the venue (M1 step 8).
+// read the venue, to tell the caller why. Restore uses it; Archive has a check to make first.
 func (s *VenueService) setStatus(ctx context.Context, id uuid.UUID, version int, from, to VenueStatus) (Venue, error) {
 	row, err := s.queries.SetVenueStatus(ctx, eventdb.SetVenueStatusParams{
 		ID: id, Version: toVersion(version), FromStatus: string(from), ToStatus: string(to),
@@ -256,11 +309,14 @@ func (s *VenueService) whyNoMatch(ctx context.Context, id uuid.UUID, version int
 }
 
 // Delete removes the venue with this id, and with it its halls, their layouts and sections. It
-// fails with ErrVenueNotFound, or ErrVersionMismatch if the venue changed since the caller read
-// it. Archived venues can be deleted too. Once events exist (M1 step 8), a venue that any event
-// uses can't be deleted, only archived.
+// fails with ErrVenueNotFound, ErrVersionMismatch if the venue changed since the caller read it,
+// or ErrUsedByEvents if any event, a draft too, is in one of its halls: archive it instead.
+// Archived venues can be deleted too.
 func (s *VenueService) Delete(ctx context.Context, id uuid.UUID, version int) error {
 	deleted, err := s.queries.DeleteVenue(ctx, eventdb.DeleteVenueParams{ID: id, Version: toVersion(version)})
+	if usedByEvents(err) {
+		return ErrUsedByEvents
+	}
 	if err != nil {
 		return fmt.Errorf("delete venue %s: %w", id, err)
 	}
@@ -268,6 +324,31 @@ func (s *VenueService) Delete(ctx context.Context, id uuid.UUID, version int) er
 		return s.whyNotDeleted(ctx, id)
 	}
 	return nil
+}
+
+// samePlace reports whether two venues are at the same place: the same address, location and
+// time zone. Both are cleaned inputs, so equal places compare equal field by field.
+func samePlace(a, b VenueInput) bool {
+	return a.Address.Line1 == b.Address.Line1 && equalText(a.Address.Line2, b.Address.Line2) &&
+		a.Address.City == b.Address.City && equalText(a.Address.Region, b.Address.Region) &&
+		equalText(a.Address.PostalCode, b.Address.PostalCode) && a.Address.CountryCode == b.Address.CountryCode &&
+		((a.Location == nil) == (b.Location == nil)) && (a.Location == nil || *a.Location == *b.Location) &&
+		a.TimeZone == b.TimeZone
+}
+
+// equalText reports whether two optional texts are both missing or the same.
+func equalText(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// usedByEvents reports whether a delete was refused because an event is in what it deleted: the
+// cascade from a venue, hall or layout reaches events, whose foreign key to their layout has no
+// ON DELETE (migration 7).
+func usedByEvents(err error) bool {
+	return postgres.IsForeignKeyViolation(err, "events_layout_id_fkey")
 }
 
 // whyNotDeleted tells a delete that matched nothing apart: no such venue, or another version.

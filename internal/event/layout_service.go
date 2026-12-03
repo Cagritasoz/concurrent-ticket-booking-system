@@ -189,10 +189,13 @@ func (s *LayoutService) Activate(ctx context.Context, id uuid.UUID, version int)
 // Deactivate moves an active layout back to a draft, so its sections and seats can be changed,
 // and returns it as stored; Activate then checks it again. It fails with ErrLayoutNotFound,
 // ErrVenueArchived, ErrHallArchived, ErrVersionMismatch, ErrLayoutArchived, or
-// ErrLayoutNotActive if it is a draft already.
+// ErrLayoutNotActive if it is a draft already, or ErrLayoutHasEventsPastDraft if any of its
+// events has left the draft stage (submitted, confirmed, announced or cancelled, past ones too):
+// the venue was asked for this setup, or agreed to it and it is frozen (a copy changes it, M1 step
+// 11). Draft events don't block it; they can't be submitted until the layout is active again.
 //
-// In the future, deactivating will be refused while events use the layout (M1 step 8): no
-// event can be in a draft layout.
+// The events are checked with the layout locked (FOR UPDATE); submitting an event (M1 step 10)
+// locks it with a shared lock, so the two wait for each other.
 func (s *LayoutService) Deactivate(ctx context.Context, id uuid.UUID, version int) (Layout, error) {
 	return s.change(ctx, id, version, func(q *eventdb.Queries, row eventdb.Layout) (eventdb.Layout, error) {
 		switch LayoutStatus(row.Status) {
@@ -201,19 +204,32 @@ func (s *LayoutService) Deactivate(ctx context.Context, id uuid.UUID, version in
 		case LayoutDraft:
 			return eventdb.Layout{}, ErrLayoutNotActive
 		}
+		used, err := q.LayoutHasEventsPastDraft(ctx, id)
+		if err != nil {
+			return eventdb.Layout{}, fmt.Errorf("check events of layout %s: %w", id, err)
+		}
+		if used {
+			return eventdb.Layout{}, ErrLayoutHasEventsPastDraft
+		}
 		return setLayoutStatus(ctx, q, row, LayoutDraft)
 	})
 }
 
 // Archive moves a draft or active layout to archived and returns it as stored. It fails with
 // ErrLayoutNotFound, ErrVenueArchived, ErrHallArchived, ErrVersionMismatch, or
-// ErrLayoutArchived if it already is.
-//
-// In the future, archiving will also check that no upcoming event uses the layout (M1 step 8).
+// ErrLayoutArchived if it already is, or ErrHasUpcomingEvents while an upcoming event is held in
+// it (checked with the layout locked). Past and cancelled events don't block it.
 func (s *LayoutService) Archive(ctx context.Context, id uuid.UUID, version int) (Layout, error) {
 	return s.change(ctx, id, version, func(q *eventdb.Queries, row eventdb.Layout) (eventdb.Layout, error) {
 		if LayoutStatus(row.Status) == LayoutArchived {
 			return eventdb.Layout{}, ErrLayoutArchived
+		}
+		upcoming, err := q.LayoutHasUpcomingEvents(ctx, id)
+		if err != nil {
+			return eventdb.Layout{}, fmt.Errorf("check events of layout %s: %w", id, err)
+		}
+		if upcoming {
+			return eventdb.Layout{}, ErrHasUpcomingEvents
 		}
 		return setLayoutStatus(ctx, q, row, LayoutArchived)
 	})
@@ -353,15 +369,18 @@ func lockHall(ctx context.Context, q *eventdb.Queries, hallID uuid.UUID) error {
 }
 
 // Delete removes the layout with this id, and with it its sections and their seats. It fails
-// with ErrLayoutNotFound, or ErrVersionMismatch if the layout changed since the caller read it.
-// Drafts, active and archived layouts can be deleted, also in an archived hall or venue: delete
-// is for what nothing uses. Once events exist (M1 step 8), a layout that any event uses can't be
-// deleted, only archived.
+// with ErrLayoutNotFound, ErrVersionMismatch if the layout changed since the caller read it, or
+// ErrUsedByEvents if any event, a draft too, is in it: archive it instead. Drafts, active and
+// archived layouts can be deleted, also in an archived hall or venue: delete is for what nothing
+// uses.
 //
 // It is one compare-and-set statement, like HallService.Delete, with no hall or venue lock:
 // deleting a layout doesn't depend on their state.
 func (s *LayoutService) Delete(ctx context.Context, id uuid.UUID, version int) error {
 	deleted, err := s.queries.DeleteLayout(ctx, eventdb.DeleteLayoutParams{ID: id, Version: toVersion(version)})
+	if usedByEvents(err) {
+		return ErrUsedByEvents
+	}
 	if err != nil {
 		return fmt.Errorf("delete layout %s: %w", id, err)
 	}

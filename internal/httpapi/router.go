@@ -23,7 +23,8 @@ func init() {
 // ready-made (created in cmd/ticketing), like beans injected into a controller's constructor.
 func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	venues *event.VenueService, halls *event.HallService, layouts *event.LayoutService,
-	sections *event.SectionService, seats *event.SeatService) *gin.Engine {
+	sections *event.SectionService, seats *event.SeatService, events *event.EventService,
+	series *event.SeriesService) *gin.Engine {
 	// gin.New() starts with no middleware. gin.Default() would add Gin's own logger and recovery,
 	// which write plain text to the console. We add our own so every log line goes through slog.
 	router := gin.New()
@@ -99,6 +100,21 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	admin.GET("/seats/:id", seatRoutes.get)
 	admin.PATCH("/seats/:id", seatRoutes.update)
 	admin.DELETE("/seats/:id", seatRoutes.delete)
+
+	eventRoutes := eventHandler{service: events, logger: logger}
+	admin.POST("/events", eventRoutes.create)
+	admin.GET("/events", eventRoutes.list)
+	admin.GET("/events/:id", eventRoutes.get)
+	admin.PATCH("/events/:id", eventRoutes.update)
+	admin.DELETE("/events/:id", eventRoutes.delete)
+
+	seriesRoutes := seriesHandler{service: series, events: events, logger: logger}
+	admin.POST("/series", seriesRoutes.create)
+	admin.GET("/series", seriesRoutes.list)
+	admin.GET("/series/:id", seriesRoutes.get)
+	admin.PATCH("/series/:id", seriesRoutes.update)
+	admin.DELETE("/series/:id", seriesRoutes.delete)
+	admin.GET("/series/:id/events", seriesRoutes.listEvents)
 
 	return router
 }

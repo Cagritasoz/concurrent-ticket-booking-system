@@ -44,6 +44,17 @@ WHERE status = @status
 ORDER BY starts_at, id
 LIMIT @page_size;
 
+-- name: ListSeriesEvents :many
+-- ListSeriesEvents returns one page of the events of a series, of every status, by start time,
+-- with id deciding between events that start together. It is keyset pagination, like ListEvents.
+-- It returns an empty slice when there are none, or the series id is unknown: check the series to
+-- tell them apart. events_series_id_starts_at_idx finds the series' events in order of start.
+SELECT * FROM events
+WHERE series_id = @series_id::uuid
+  AND (starts_at, id) > (@after_starts_at::timestamptz, @after_id::uuid)
+ORDER BY starts_at, id
+LIMIT @page_size;
+
 -- name: UpdateEvent :one
 -- UpdateEvent replaces every changeable column of a draft event and adds 1 to its version, if the
 -- event still has the version the change was based on (compare and set). The layout (and with it

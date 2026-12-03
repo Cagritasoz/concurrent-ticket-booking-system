@@ -335,6 +335,76 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event
 	return items, nil
 }
 
+const listSeriesEvents = `-- name: ListSeriesEvents :many
+SELECT id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at FROM events
+WHERE series_id = $1::uuid
+  AND (starts_at, id) > ($2::timestamptz, $3::uuid)
+ORDER BY starts_at, id
+LIMIT $4
+`
+
+type ListSeriesEventsParams struct {
+	SeriesID      uuid.UUID
+	AfterStartsAt time.Time
+	AfterID       uuid.UUID
+	PageSize      int32
+}
+
+// ListSeriesEvents returns one page of the events of a series, of every status, by start time,
+// with id deciding between events that start together. It is keyset pagination, like ListEvents.
+// It returns an empty slice when there are none, or the series id is unknown: check the series to
+// tell them apart. events_series_id_starts_at_idx finds the series' events in order of start.
+func (q *Queries) ListSeriesEvents(ctx context.Context, arg ListSeriesEventsParams) ([]Event, error) {
+	rows, err := q.db.Query(ctx, listSeriesEvents,
+		arg.SeriesID,
+		arg.AfterStartsAt,
+		arg.AfterID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Event{}
+	for rows.Next() {
+		var i Event
+		if err := rows.Scan(
+			&i.ID,
+			&i.LayoutID,
+			&i.HallID,
+			&i.SeriesID,
+			&i.Name,
+			&i.Description,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.DoorsOpenAt,
+			&i.HallReservedFrom,
+			&i.HallReservedUntil,
+			&i.OnSaleAt,
+			&i.OffSaleAt,
+			&i.Currency,
+			&i.PerCustomerLimit,
+			&i.Status,
+			&i.SubmittedAt,
+			&i.ConfirmedAt,
+			&i.AnnouncedAt,
+			&i.CancelledAt,
+			&i.DeclineReason,
+			&i.RescheduledAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateEvent = `-- name: UpdateEvent :one
 UPDATE events SET
     layout_id = $1,

@@ -29,15 +29,17 @@
 │   │   ├── seat_input.go            # SeatInput, SeatRowInput (a range or seats one by one) and their validation, expanding rows into seats
 │   │   ├── event.go                 # Event, EventStatus (draft, submitted, confirmed, announced, cancelled), the event errors, row → Event (times in UTC)
 │   │   ├── event_input.go           # EventInput and its validation (the times against each other, the start in the future, the currency's shape)
-│   │   ├── event_service.go         # EventService (Get, Create a draft in an active layout, List one status by start time in keyset pages, Update a draft, Delete before announcing)
+│   │   ├── event_service.go         # EventService (Get, Create a draft in an active layout, List one status by start time in keyset pages, ListBySeries, Update a draft, Delete before announcing)
 │   │   ├── seat_service.go          # SeatService (Get, CreateRows in one statement, List a section's seats, Update, Delete, DeleteRow; every change needs a draft layout and a seated section, locked FOR SHARE with the tree above it)
+│   │   ├── series.go                # Series, SeriesInput and its validation, the series errors, row → Series
+│   │   ├── series_service.go        # SeriesService (Get, Create, List by name in keyset pages, Update, Delete an empty series)
 │   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql, seats.sql, events.sql, series.sql
 │   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go, seats.sql.go, events.sql.go, series.sql.go) + hand-written tests
 │   ├── platform/
 │   │   ├── postgres/                # connection pool (pgxpool), Migrator (golang-migrate), WithTx, constraint error checks
 │   │   │   └── pgtest/              # a fresh database per test on a Testcontainers Postgres (or TEST_DATABASE_URL)
 │   │   └── telemetry/               # slog logger setup, request-ID context + log handler
-│   └── httpapi/                     # Gin router, middleware, health handlers, Readiness, venue handlers, hall handlers (halls.go), layout handlers (layouts.go), section handlers (sections.go), seat handlers (seats.go), event handlers (events.go), service error → HTTP status mapping for every handler (errors.go: writeServiceError), strict JSON decoding, JSON Merge Patch (patch.go), ETag and If-Match (etag.go), Problem Details errors
+│   └── httpapi/                     # Gin router, middleware, health handlers, Readiness, venue handlers, hall handlers (halls.go), layout handlers (layouts.go), section handlers (sections.go), seat handlers (seats.go), event handlers (events.go), series handlers (series.go), limit and cursor parsing (paging.go), service error → HTTP status mapping for every handler (errors.go: writeServiceError), strict JSON decoding, JSON Merge Patch (patch.go), ETag and If-Match (etag.go), Problem Details errors
 ├── migrations/                      # SQL migrations (NNNNNN_name.up.sql / .down.sql), one per table, embedded by migrations.go
 ├── examples/                        # early learning code, not part of the app (see 09-examples.md)
 ├── docs/open/                       # this documentation

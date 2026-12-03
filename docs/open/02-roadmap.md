@@ -28,10 +28,9 @@
   active, and deactivate, back to a draft; sections and seats change only in a draft layout;
   seats are created a row at a time, many at once, and deleted a row at a time).
 - **In progress:** part 3 of M1, on `milestone/postgres-event-catalog` (steps 8 and 9: events,
-  series, tiers, ticket types, prices, tickets). Step 8 is being built in four stops: the event
+  series, tiers, ticket types, prices, tickets). Step 8 is done, in four stops: the event
   queries, the event service and endpoints, the rules events bring to the venue tree, and series.
-- **Next:** step 8's last stop, event series; draft events and the rules they bring to the venue
-  tree are done.
+- **Next:** step 9 (ticket tiers, types, prices and tickets); step 8 is done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -142,7 +141,7 @@ standing section.
 | 6c | **Layouts end to end:** the same for layouts under a hall, with a `draft` status before `active` | The same, one level down | Done |
 | 6d | **Sections end to end:** queries, service and nested endpoints under a layout; a version but no status (sections belong to their layout's definition) | The same, one level down | Done |
 | 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows (a range of seat numbers or a list of seats per row) and deleted a row at a time; a version but no status, like sections; activating a layout then needs a seat in every seated section | Bulk insert + validation | Done |
-| 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, list, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Not started |
+| 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, list, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Done |
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Not started |
 | 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Not started |
 | 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a) | Domain rules + pessimistic locking | Not started |
@@ -402,7 +401,7 @@ standing section.
   progress and is then refused, a lock-order test at four levels (both verified to fail when
   broken), the activation rule, a failing database, and every endpoint through the whole stack,
   including 2,000 seats in a 190 KB body.
-- **Step 8 (in progress, draft events end to end):** `internal/event/queries/events.sql`: create
+- **Step 8 (done, events and series end to end):** `internal/event/queries/events.sql`: create
   (a draft, in a layout and its hall, optionally in a series), get, get-and-lock (`FOR UPDATE`),
   list one status by start time in keyset pages (`events_status_starts_at_id_idx`), update a
   draft (every changeable column, the layout and series included, compare-and-set on the
@@ -435,7 +434,13 @@ standing section.
   queries:** `series.sql` (create, get, get-and-lock, list by name in keyset pages, update and delete
   with the version checked) and `ListSeriesEvents` (a series' events of every status by start
   time, in keyset pages), tested with the foreign keys that keep a series with events or passes.
-  Still to come: the series service and endpoints, and `series_id` in an event's create and update.
+  **Series service and endpoints:** `SeriesService` (Get, Create, List, Update, Delete),
+  `EventService.ListBySeries`, and `series_id` in an event's create and update (an unknown one is a
+  field error, decided by the foreign key). Endpoints: `POST` and `GET /series`, `GET`, `PATCH` and
+  `DELETE /series/{id}`, `GET /series/{id}/events`; `pageParams` reads the limit and cursor of the
+  event and series lists. Tests: every rule and refusal, a join and a delete at the same moment in
+  both orders, concurrent updates with one winner, a failing database, and every endpoint
+  through the whole stack. Only drafts join or leave a series; after that it is a step 11 question.
 
 ### Planned M1 endpoints
 

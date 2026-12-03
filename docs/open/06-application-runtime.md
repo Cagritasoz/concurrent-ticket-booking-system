@@ -153,6 +153,12 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/events/{id}` | `200` with the event and its `ETag`, or `404` | **Read an event**, of any status. |
 | PATCH | `/api/v1/admin/events/{id}` | `200` with the changed event and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a draft event** (JSON Merge Patch). Needs `If-Match`. |
 | DELETE | `/api/v1/admin/events/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete an event** that isn't announced yet. Needs `If-Match`. |
+| POST | `/api/v1/admin/series` | `201` with the series, its `ETag` and a `Location` header, or `400` / `413` / `415` | **Create a series.** |
+| GET | `/api/v1/admin/series?limit=20&cursor=...` | `200` with one page of series, or `400` (bad `limit` or `cursor`) | **List series** by name, page by page. |
+| GET | `/api/v1/admin/series/{id}` | `200` with the series and its `ETag`, or `404` | **Read a series.** |
+| PATCH | `/api/v1/admin/series/{id}` | `200` with the changed series and its new `ETag`, or `400` / `404` / `412` / `413` / `415` / `428` | **Change a series** (JSON Merge Patch). Needs `If-Match`. |
+| DELETE | `/api/v1/admin/series/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete an empty series.** Needs `If-Match`. |
+| GET | `/api/v1/admin/series/{id}/events?limit=20&cursor=...` | `200` with one page of events, or `400` / `404` | **List a series' events**, of every status, by start time, page by page. |
 
 ### Admin API
 
@@ -437,7 +443,8 @@ under their layout: they are looked for by date and status across venues, and a 
 to another layout. The body names the layout:
 
 ```json
-{"layout_id": "…", "name": "Duman", "description": "The 2027 tour.",
+{"layout_id": "…", "series_id": null, "name": "Duman",
+ "description": "The 2027 tour.",
  "starts_at": "2027-03-14T20:00:00+03:00", "ends_at": "2027-03-14T23:00:00+03:00",
  "doors_open_at": "2027-03-14T19:00:00+03:00",
  "hall_reserved_from": null, "hall_reserved_until": null,
@@ -471,6 +478,21 @@ to another layout. The body names the layout:
 - **The list** has one status at a time (`announced`, the default, like `active` for venues;
   `draft`, `submitted`, `confirmed`, `cancelled`), by start time, in pages with a `next_cursor`
   like the venue list.
+
+**Series** (M1 step 8) group events shown as one production (a film's showings, a season's home
+matches). A series is in no venue and has no status: `{"name": "Hamlet", "description": null}`,
+with a name of up to 200 characters that needn't be unique, and an optional description.
+
+- **An event's `series_id` says which series it is in.** `POST /events` takes it (optional). In
+  `PATCH /events/{id}`, leaving it out keeps the series, `null` takes the event out, and an id
+  moves it there; an id no series has is a 400 (`series_id`: "no series has this id"). Only drafts
+  change, so for now only a draft joins or leaves.
+- **`GET /series/{id}/events`** lists its events of every status at once, by start time, in the
+  shape and pages of `GET /events`; an empty series gives an empty list, an unknown one a 404.
+- **`GET /series`** lists every series by name, ignoring case, in pages.
+- **Only an empty series is deleted.** The foreign keys decide, not a check before the delete: when
+  an event joins at the same moment, either the join commits first and the delete is a 409, or the
+  delete does and the join is the 400 above.
 
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
@@ -507,6 +529,7 @@ application/problem+json`:
 | `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
 | `404` | deleting a row the section has no seat in | "row not found in this section" |
 | `404` | no event has the id, or the id isn't a UUID | "event not found" |
+| `404` | no series has the id, or the id isn't a UUID (also for `/series/{id}/events`) | "series not found" |
 | `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
 | `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
 | `409` | creating, renaming or restoring a hall onto a name another active hall of the venue has (ignoring case) | "another hall of this venue already has this name" |
@@ -519,6 +542,7 @@ application/problem+json`:
 | `409` | creating an event in, or moving one to, a draft layout | "layout is not active" |
 | `409` | changing an event that isn't a draft | "event is not a draft: once submitted it changes through its lifecycle" |
 | `409` | deleting an announced or cancelled event | "event is announced: cancel it instead" |
+| `409` | deleting a series with events, or with passes | "series has events: only an empty series can be deleted" / "series has passes: only an empty series can be deleted" |
 | `409` | deleting a venue, hall or layout any event is in | "events are in it: archive it instead, or delete its draft events first" |
 | `409` | archiving a venue, hall or layout while an upcoming event is held in it | "it has upcoming events: they must take place or be cancelled first" |
 | `409` | deactivating a layout with an event past the draft stage | "layout has events past the draft stage: it can't go back to a draft" |

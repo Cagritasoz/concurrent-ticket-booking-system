@@ -13,10 +13,10 @@ import (
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
 // EventInput is every field of a draft event an admin sets, like LayoutInput for layouts. The
-// hall isn't in it: it is the layout's. The series (M1 step 8, later) and the status (the
-// lifecycle) aren't either.
+// hall isn't in it (it is the layout's), nor the status (the lifecycle).
 type EventInput struct {
 	LayoutID          uuid.UUID
+	SeriesID          *uuid.UUID // nil: in no series
 	Name              string
 	Description       *string
 	StartsAt          time.Time
@@ -34,7 +34,7 @@ type EventInput struct {
 // Layout.input.
 func (e Event) input() EventInput {
 	return EventInput{
-		LayoutID: e.LayoutID, Name: e.Name, Description: e.Description,
+		LayoutID: e.LayoutID, SeriesID: e.SeriesID, Name: e.Name, Description: e.Description,
 		StartsAt: e.StartsAt, EndsAt: e.EndsAt, DoorsOpenAt: e.DoorsOpenAt,
 		HallReservedFrom: e.HallReservedFrom, HallReservedUntil: e.HallReservedUntil,
 		OnSaleAt: e.OnSaleAt, OffSaleAt: e.OffSaleAt,

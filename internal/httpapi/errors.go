@@ -34,7 +34,7 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	case errors.Is(err, event.ErrVenueNotFound), errors.Is(err, event.ErrHallNotFound),
 		errors.Is(err, event.ErrLayoutNotFound), errors.Is(err, event.ErrSectionNotFound),
 		errors.Is(err, event.ErrSeatNotFound), errors.Is(err, event.ErrSeatRowNotFound),
-		errors.Is(err, event.ErrEventNotFound):
+		errors.Is(err, event.ErrEventNotFound), errors.Is(err, event.ErrSeriesNotFound):
 		writeProblem(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, event.ErrVersionMismatch):
 		writeProblem(c, http.StatusPreconditionFailed, versionMismatchDetail)
@@ -69,6 +69,10 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "another seat of this section is already at this row and seat position")
 	case errors.Is(err, event.ErrSeatLabelTaken):
 		writeProblem(c, http.StatusConflict, "another seat of this section already has this row and seat label")
+	case errors.Is(err, event.ErrSeriesHasEvents):
+		writeProblem(c, http.StatusConflict, "series has events: only an empty series can be deleted")
+	case errors.Is(err, event.ErrSeriesHasPasses):
+		writeProblem(c, http.StatusConflict, "series has passes: only an empty series can be deleted")
 	case errors.Is(err, event.ErrEventNotDraft):
 		writeProblem(c, http.StatusConflict, "event is not a draft: once submitted it changes through its lifecycle")
 	case errors.Is(err, event.ErrEventAnnounced):

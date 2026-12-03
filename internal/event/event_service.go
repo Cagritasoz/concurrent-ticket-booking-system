@@ -46,10 +46,10 @@ func (s *EventService) Get(ctx context.Context, id uuid.UUID) (Event, error) {
 }
 
 // Create checks the input and stores it as a new draft event in its layout. It fails, storing
-// nothing, with a *ValidationError for invalid input (also for a layout_id no layout has: the
-// body names it, so it is the body's problem, not a missing resource), or ErrVenueArchived,
-// ErrHallArchived, ErrLayoutArchived or ErrLayoutNotActive if the layout or what it is in isn't
-// active.
+// nothing, with a *ValidationError for invalid input (also for a layout_id no layout has or a
+// series_id no series has: the body names it, so it is the body's problem, not a missing resource),
+// or ErrVenueArchived, ErrHallArchived, ErrLayoutArchived or ErrLayoutNotActive if the layout or
+// what it is in isn't active.
 func (s *EventService) Create(ctx context.Context, in EventInput) (Event, error) {
 	in, err := in.clean(s.now(), true)
 	if err != nil {
@@ -64,6 +64,9 @@ func (s *EventService) Create(ctx context.Context, in EventInput) (Event, error)
 			return err
 		}
 		row, err := q.CreateEvent(ctx, toEventParams(layout.HallID, in))
+		if postgres.IsForeignKeyViolation(err, "events_series_id_fkey") {
+			return unknownSeries()
+		}
 		if err != nil {
 			// events_layout_id_fkey can't break (the layout is locked, and the hall is the
 			// layout's), nor can the CHECKs (clean checked them): either would be our bug.
@@ -125,7 +128,40 @@ func (s *EventService) List(ctx context.Context, status EventStatus, after *Even
 	if err != nil {
 		return EventPage{}, fmt.Errorf("list events: %w", err)
 	}
+	return toEventPage(rows, limit), nil
+}
 
+// ListBySeries returns up to limit events of the series, of every status, by start time (then id),
+// in the pages of List. An unknown series is ErrSeriesNotFound, and a limit outside
+// 1..MaxEventPageSize a *ValidationError.
+func (s *EventService) ListBySeries(ctx context.Context, seriesID uuid.UUID, after *EventCursor, limit int) (EventPage, error) {
+	if limit < 1 || limit > MaxEventPageSize {
+		return EventPage{}, &ValidationError{Fields: []FieldError{
+			{Field: "limit", Message: fmt.Sprintf("must be between 1 and %d", MaxEventPageSize)},
+		}}
+	}
+	// No rows come back both for an empty series and for an unknown one, so the series is read
+	// first to tell them apart, as in HallService.List.
+	if _, err := s.queries.GetSeries(ctx, seriesID); errors.Is(err, pgx.ErrNoRows) {
+		return EventPage{}, ErrSeriesNotFound
+	} else if err != nil {
+		return EventPage{}, fmt.Errorf("get series %s: %w", seriesID, err)
+	}
+
+	params := eventdb.ListSeriesEventsParams{SeriesID: seriesID, PageSize: int32(limit + 1)}
+	if after != nil {
+		params.AfterStartsAt, params.AfterID = after.StartsAt, after.ID
+	}
+	rows, err := s.queries.ListSeriesEvents(ctx, params)
+	if err != nil {
+		return EventPage{}, fmt.Errorf("list events of series %s: %w", seriesID, err)
+	}
+	return toEventPage(rows, limit), nil
+}
+
+// toEventPage turns the rows of a list query, which asked for one more than limit, into a page:
+// the extra row only tells that another page follows.
+func toEventPage(rows []eventdb.Event, limit int) EventPage {
 	var page EventPage
 	if len(rows) > limit {
 		rows = rows[:limit]
@@ -136,15 +172,15 @@ func (s *EventService) List(ctx context.Context, status EventStatus, after *Even
 	for i, row := range rows {
 		page.Events[i] = toEvent(row)
 	}
-	return page, nil
+	return page
 }
 
 // Update changes the draft event with this id and returns it as stored, like LayoutService.Update:
 // change gets the event's current values, and the result is checked with the rules of Create
 // (the start must be in the future only if it changed: a draft whose date has passed can still be
 // renamed, but not moved into the past). It fails, storing nothing, with ErrEventNotFound,
-// ErrVersionMismatch, ErrEventNotDraft, an error from change, a *ValidationError, or (when the
-// layout changes) the errors of Create about the new layout.
+// ErrVersionMismatch, ErrEventNotDraft, an error from change, a *ValidationError (also for an
+// unknown series_id), or (when the layout changes) the errors of Create about the new layout.
 //
 // In one transaction: the event is read without a lock, its version and status checked and the
 // change applied; if the layout changes, the new layout's tree is locked and checked (the parent
@@ -199,11 +235,14 @@ func (s *EventService) Update(ctx context.Context, id uuid.UUID, version int, ch
 
 		p := toEventParams(hallID, in)
 		stored, err := q.UpdateEvent(ctx, eventdb.UpdateEventParams{
-			ID: id, Version: row.Version, LayoutID: p.LayoutID, HallID: p.HallID, SeriesID: row.SeriesID,
+			ID: id, Version: row.Version, LayoutID: p.LayoutID, HallID: p.HallID, SeriesID: p.SeriesID,
 			Name: p.Name, Description: p.Description, StartsAt: p.StartsAt, EndsAt: p.EndsAt,
 			DoorsOpenAt: p.DoorsOpenAt, HallReservedFrom: p.HallReservedFrom, HallReservedUntil: p.HallReservedUntil,
 			OnSaleAt: p.OnSaleAt, OffSaleAt: p.OffSaleAt, Currency: p.Currency, PerCustomerLimit: p.PerCustomerLimit,
 		})
+		if postgres.IsForeignKeyViolation(err, "events_series_id_fkey") {
+			return unknownSeries()
+		}
 		if err != nil {
 			return fmt.Errorf("update event %s: %w", id, err)
 		}
@@ -255,6 +294,12 @@ func (s *EventService) Delete(ctx context.Context, id uuid.UUID, version int) er
 	return ErrEventAnnounced
 }
 
+// unknownSeries is the error for a series_id no series has, decided by
+// events_series_id_fkey and not by a SELECT, so a series deleted at the same moment can't be missed.
+func unknownSeries() error {
+	return &ValidationError{Fields: []FieldError{{Field: "series_id", Message: "no series has this id"}}}
+}
+
 // lockActiveLayout is how an event checks the layout it is created in or moved to, in the
 // transaction of q: lockHall locks the venue and then the hall, and the layout is then locked
 // too, all with shared locks (FOR SHARE), the parent before the child, and returned. It fails with
@@ -298,7 +343,7 @@ func lockActiveLayout(ctx context.Context, q *eventdb.Queries, layoutID uuid.UUI
 // toEventParams converts a cleaned input into the create query's parameters, in the layout's hall.
 func toEventParams(hallID uuid.UUID, in EventInput) eventdb.CreateEventParams {
 	p := eventdb.CreateEventParams{
-		LayoutID: in.LayoutID, HallID: hallID, Name: in.Name, Description: in.Description,
+		LayoutID: in.LayoutID, HallID: hallID, SeriesID: in.SeriesID, Name: in.Name, Description: in.Description,
 		StartsAt: in.StartsAt, EndsAt: in.EndsAt, DoorsOpenAt: in.DoorsOpenAt,
 		HallReservedFrom: in.HallReservedFrom, HallReservedUntil: in.HallReservedUntil,
 		OnSaleAt: in.OnSaleAt, OffSaleAt: in.OffSaleAt, Currency: in.Currency,

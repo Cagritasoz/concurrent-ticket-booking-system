@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 	"uuid"
 
@@ -73,26 +72,8 @@ func (h eventHandler) list(c *gin.Context) {
 	if s := c.Query("status"); s != "" {
 		status = event.EventStatus(s) // the service checks it is one of the statuses
 	}
-	limit := event.DefaultEventPageSize
-	var after *event.EventCursor
-	var problems []event.FieldError
-	if s := c.Query("limit"); s != "" {
-		if n, err := strconv.Atoi(s); err != nil {
-			problems = append(problems, event.FieldError{Field: "limit",
-				Message: fmt.Sprintf("must be a whole number between 1 and %d", event.MaxEventPageSize)})
-		} else {
-			limit = n
-		}
-	}
-	if s := c.Query("cursor"); s != "" {
-		if cursor, err := decodeEventCursor(s); err != nil {
-			problems = append(problems, event.FieldError{Field: "cursor", Message: "must be the next_cursor of a previous page"})
-		} else {
-			after = &cursor
-		}
-	}
-	if len(problems) > 0 {
-		writeValidationProblem(c, problems)
+	after, limit, ok := pageParams(c, event.DefaultEventPageSize, event.MaxEventPageSize, decodeEventCursor)
+	if !ok {
 		return
 	}
 
@@ -180,24 +161,25 @@ func (h eventHandler) delete(c *gin.Context) {
 
 // eventRequest is the JSON body of POST /events; PATCH /events/{id} checks its body against it
 // too. The hall isn't in it (it is the layout's), nor the status (the lifecycle's requests, M1
-// step 10), nor yet the series (later in M1 step 8).
+// step 10).
 //
 // Times are strings, RFC 3339 with their offset ("2027-03-14T20:00:00+03:00"), parsed by toInput
 // rather than by encoding/json: a time it can't read would then be a plain error without the
 // field's name, and the client would only learn that the body is wrong, not which time.
 type eventRequest struct {
-	LayoutID          uuid.UUID `json:"layout_id"`
-	Name              string    `json:"name"`
-	Description       *string   `json:"description"`
-	StartsAt          string    `json:"starts_at"`
-	EndsAt            string    `json:"ends_at"`
-	DoorsOpenAt       *string   `json:"doors_open_at"`
-	HallReservedFrom  *string   `json:"hall_reserved_from"`
-	HallReservedUntil *string   `json:"hall_reserved_until"`
-	OnSaleAt          *string   `json:"on_sale_at"`
-	OffSaleAt         *string   `json:"off_sale_at"`
-	Currency          string    `json:"currency"`
-	PerCustomerLimit  *int      `json:"per_customer_limit"`
+	LayoutID          uuid.UUID  `json:"layout_id"`
+	SeriesID          *uuid.UUID `json:"series_id"`
+	Name              string     `json:"name"`
+	Description       *string    `json:"description"`
+	StartsAt          string     `json:"starts_at"`
+	EndsAt            string     `json:"ends_at"`
+	DoorsOpenAt       *string    `json:"doors_open_at"`
+	HallReservedFrom  *string    `json:"hall_reserved_from"`
+	HallReservedUntil *string    `json:"hall_reserved_until"`
+	OnSaleAt          *string    `json:"on_sale_at"`
+	OffSaleAt         *string    `json:"off_sale_at"`
+	Currency          string     `json:"currency"`
+	PerCustomerLimit  *int       `json:"per_customer_limit"`
 }
 
 // toInput returns the request as the service's input, or a problem for every time it can't read.
@@ -205,7 +187,7 @@ type eventRequest struct {
 func (r eventRequest) toInput() (event.EventInput, []event.FieldError) {
 	var p timeParser
 	in := event.EventInput{
-		LayoutID: r.LayoutID, Name: r.Name, Description: r.Description,
+		LayoutID: r.LayoutID, SeriesID: r.SeriesID, Name: r.Name, Description: r.Description,
 		StartsAt: p.required("starts_at", r.StartsAt), EndsAt: p.required("ends_at", r.EndsAt),
 		DoorsOpenAt:       p.optional("doors_open_at", r.DoorsOpenAt),
 		HallReservedFrom:  p.optional("hall_reserved_from", r.HallReservedFrom),
@@ -248,6 +230,7 @@ func (p *timeParser) optional(field string, s *string) *time.Time {
 // the three states of patchField (left out, null, a value).
 type eventPatch struct {
 	LayoutID          patchField[uuid.UUID] `json:"layout_id"`
+	SeriesID          patchField[uuid.UUID] `json:"series_id"`
 	Name              patchField[string]    `json:"name"`
 	Description       patchField[string]    `json:"description"`
 	StartsAt          patchField[string]    `json:"starts_at"`
@@ -295,6 +278,7 @@ func (p eventPatch) times() (eventPatchTimes, []event.FieldError) {
 // the service reports as "is required".
 func (p eventPatch) apply(in *event.EventInput, t eventPatchTimes) {
 	setRequired(p.LayoutID, &in.LayoutID)
+	setOptional(p.SeriesID, &in.SeriesID) // null takes the event out of its series
 	setRequired(p.Name, &in.Name)
 	setOptional(p.Description, &in.Description)
 	setRequired(t.startsAt, &in.StartsAt)

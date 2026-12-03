@@ -2,9 +2,9 @@
 
 ## Where we are
 
-- **Current milestone:** M1 Postgres + Event, merging into `main` in four parts (see below).
+- **Current milestone:** M1 Postgres + Event, merging into `main` in five parts (see below).
   Parts 1 (steps 1 to 6a, pull request #2) and 2 (steps 6b to 7, pull request #3) are merged;
-  part 3 is in progress on `milestone/postgres-event-catalog`.
+  part 3 (step 8) is complete on `milestone/postgres-event-catalog`, its pull request next.
 - **Finished:** M0 Foundation, merged into `main` with CI green (entry point, config, logging,
   HTTP server with health checks and request IDs, graceful shutdown, endpoint and shutdown tests,
   Makefile, lint config and CI workflow).
@@ -27,10 +27,10 @@
   activate, a draft with at least one section and a seat in every seated section becoming
   active, and deactivate, back to a draft; sections and seats change only in a draft layout;
   seats are created a row at a time, many at once, and deleted a row at a time).
-- **In progress:** part 3 of M1, on `milestone/postgres-event-catalog` (steps 8 and 9: events,
-  series, tiers, ticket types, prices, tickets). Step 8 is done, in four stops: the event
-  queries, the event service and endpoints, the rules events bring to the venue tree, and series.
-- **Next:** step 9 (ticket tiers, types, prices and tickets); step 8 is done.
+  Step 8 (part 3): events and series end to end, in four stops: the event queries, the event
+  service and endpoints (draft events), the rules events bring to the venue tree, and series.
+- **Next:** merge part 3, then part 4 on `milestone/postgres-ticket-catalog` (step 9: ticket tiers,
+  types, prices and tickets).
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -44,8 +44,9 @@ M1's parts:
 |---|---|---|---|
 | 1 | `milestone/postgres-event` | 1 to 6a | Postgres, migrations, sqlc, venues end to end, the whole event schema |
 | 2 | `milestone/postgres-event-venue-tree` | 6b to 7 | Halls, layouts, sections and seats end to end |
-| 3 | `milestone/postgres-event-catalog` | 8 and 9 | Events and series, tiers, ticket types, prices, ticket creation |
-| 4 | `milestone/postgres-event-lifecycle` | 10 to 12 | The event lifecycle, the edit rules, holds and kills, closing M1 |
+| 3 | `milestone/postgres-event-catalog` | 8 | Draft events, what they block in the venue tree, and event series end to end |
+| 4 | `milestone/postgres-ticket-catalog` | 9 | Ticket tiers, ticket types, prices, ticket creation |
+| 5 | `milestone/postgres-event-lifecycle` | 10 to 12 | The event lifecycle, the edit rules, holds and kills, closing M1 |
 
 ## Milestones
 

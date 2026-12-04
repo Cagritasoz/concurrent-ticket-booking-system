@@ -20,7 +20,7 @@ var (
 	// ErrTierHasTickets: how a tier is sold (SoldAs) can't change while it has tickets.
 	ErrTierHasTickets = errors.New("tier has tickets")
 	// ErrTicketSetupLocked: the event is announced, or was before it was cancelled, so what it
-	// sells (its tiers and ticket types) no longer changes. The rules for changing an announced
+	// sells (its tiers, ticket types and prices) no longer changes. The rules for changing an announced
 	// event come in M1 step 11.
 	ErrTicketSetupLocked = errors.New("event has been announced")
 )

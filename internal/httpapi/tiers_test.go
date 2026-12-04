@@ -136,7 +136,7 @@ func TestTiers_ConflictsWithTicketsAndAnnouncing(t *testing.T) {
 		confirmed_at = now(), announced_at = now() WHERE id = $1`, eventID); err != nil {
 		t.Fatalf("announce: %v", err)
 	}
-	const locked = "event has been announced: its tiers and ticket types can't change"
+	const locked = "event has been announced: its tiers, ticket types and prices can't change"
 	checkProblem(t, post(t, router, tiersURL, "application/json", `{"name": "X", "kind": "seated"}`),
 		http.StatusConflict, problemJSON(409, locked, tiersURL))
 	checkProblem(t, patch(t, router, path, `"1"`, `{"name": "X"}`), http.StatusConflict, problemJSON(409, locked, path))

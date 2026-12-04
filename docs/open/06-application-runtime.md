@@ -169,6 +169,11 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/ticket-types/{id}` | `200` with the ticket type and its `ETag`, or `404` | **Read a ticket type.** |
 | PATCH | `/api/v1/admin/ticket-types/{id}` | `200` with the changed ticket type and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a ticket type** (JSON Merge Patch) until its event is announced. Needs `If-Match`. |
 | DELETE | `/api/v1/admin/ticket-types/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a ticket type** and its prices until its event is announced. Needs `If-Match`. |
+| POST | `/api/v1/admin/tiers/{id}/prices` | `201` with the price, its `ETag` and a `Location` header, or `400` / `404` / `409` / `413` / `415` | **Price a ticket type in a tier** of an event that isn't announced. |
+| GET | `/api/v1/admin/events/{id}/prices` | `200` with `{"prices": [...]}`, or `404` (no such event) | **List an event's prices**, by tier and then ticket type, all at once. |
+| GET | `/api/v1/admin/tiers/{id}/prices/{ticket_type_id}` | `200` with the price and its `ETag`, or `404` | **Read a price.** |
+| PATCH | `/api/v1/admin/tiers/{id}/prices/{ticket_type_id}` | `200` with the changed price and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a price's amount** (JSON Merge Patch) until its event is announced. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/tiers/{id}/prices/{ticket_type_id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a price**: the type is no longer sold in the tier. Needs `If-Match`. |
 
 ### Admin API
 
@@ -522,8 +527,8 @@ several sections and a section can be split between tiers.
   then the tier, so an announcement can't pass it.
 
 **Ticket types** (M1 step 9) are who a ticket is for in one event: where it is is the tier. A
-ticket has no type; the customer picks one when booking (M3), and a type's prices (next in step 9)
-say what it costs in each tier.
+ticket has no type; the customer picks one when booking (M3), and a type's prices say
+what it costs in each tier.
 
 ```json
 {"name": "Student", "description": "With a valid student ID, shown at the entrance", "visibility": "public"}
@@ -535,6 +540,26 @@ say what it costs in each tier.
 - **Names** (up to 100 characters) are unique in the event, ignoring case.
 - **Deleting a type deletes its prices.** Nothing else refers to a type until bookings exist (M3).
 - **Types change until the event is announced**, with the same lock and 409 as tiers.
+
+**Prices** (M1 step 9) are the matrix between tiers and ticket types: what one type costs in one
+tier. A price has no id: it is named by both, at `/tiers/{id}/prices/{ticket_type_id}`. A type
+without a price in a tier isn't sold there.
+
+```json
+{"ticket_type_id": "…", "amount": 45000}
+```
+
+- **`amount`** is in minor units of the event's currency (`45000` is 450.00 TRY), a whole number
+  from 0 (free) to 99,999,999, Stripe's limit for one amount. It is required: left out or `null`,
+  it is a 400, never a free ticket. Only the amount changes; a price for another type is another
+  price.
+- **`ticket_type_id`** must be a type of the tier's event; another event's, or none, is a 400 on the
+  field, like an unknown `layout_id`. A pair that already has a price is a 409.
+- **`GET /events/{id}/prices`** lists the whole matrix row by row: by tier, then by ticket type, each
+  in creation order.
+- **An event with prices keeps its currency** (409 on `PATCH /events/{id}`): the amounts are in it.
+- **Deleting a tier or a ticket type deletes its prices.** Prices change until the event is
+  announced, with the same lock and 409 as tiers.
 
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
@@ -570,10 +595,11 @@ application/problem+json`:
 | `404` | no section has the id, or the id isn't a UUID (also for `/sections/{id}/seats`) | "section not found" |
 | `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
 | `404` | deleting a row the section has no seat in | "row not found in this section" |
-| `404` | no event has the id, or the id isn't a UUID (also for `/events/{id}/tiers` and `/events/{id}/ticket-types`) | "event not found" |
+| `404` | no event has the id, or the id isn't a UUID (also for `/events/{id}/tiers`, `/events/{id}/ticket-types` and `/events/{id}/prices`) | "event not found" |
 | `404` | no series has the id, or the id isn't a UUID (also for `/series/{id}/events`) | "series not found" |
-| `404` | no tier has the id, or the id isn't a UUID | "tier not found" |
+| `404` | no tier has the id, or the id isn't a UUID (also for `POST /tiers/{id}/prices`) | "tier not found" |
 | `404` | no ticket type has the id, or the id isn't a UUID | "ticket type not found" |
+| `404` | the ticket type has no price in the tier, or either id isn't a UUID | "price not found" |
 | `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
 | `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
 | `409` | creating, renaming or restoring a hall onto a name another active hall of the venue has (ignoring case) | "another hall of this venue already has this name" |
@@ -590,7 +616,9 @@ application/problem+json`:
 | `409` | creating or renaming a tier onto a name another tier of the event has (ignoring case) | "another tier of this event already has this name" |
 | `409` | changing `sold_as` of a tier with tickets | "tier has tickets: sold_as can't change" |
 | `409` | creating or renaming a ticket type onto a name another type of the event has (ignoring case) | "another ticket type of this event already has this name" |
-| `409` | creating, changing or deleting a tier or ticket type of an announced or cancelled event | "event has been announced: its tiers and ticket types can't change" |
+| `409` | pricing a ticket type in a tier that already has a price for it | "this ticket type already has a price in this tier: change it instead" |
+| `409` | changing the currency of an event with prices | "event has prices: its currency can't change" |
+| `409` | creating, changing or deleting a tier, ticket type or price of an announced or cancelled event | "event has been announced: its tiers, ticket types and prices can't change" |
 | `409` | deleting a venue, hall or layout any event is in | "events are in it: archive it instead, or delete its draft events first" |
 | `409` | archiving a venue, hall or layout while an upcoming event is held in it | "it has upcoming events: they must take place or be cancelled first" |
 | `409` | deactivating a layout with an event past the draft stage | "layout has events past the draft stage: it can't go back to a draft" |
@@ -606,7 +634,7 @@ application/problem+json`:
 
 The checks run in this order: the id (404), then `If-Match` (428 / 400), then the body (415, 413,
 400), then the service (404, 412, 409, 400; for a hall, a layout or a section, an archived
-parent's 409, for a section an active layout's, and for a tier or ticket type an announced event's, comes before the 412). A missing `location.latitude` or
+parent's 409, for a section an active layout's, and for a tier, ticket type or price an announced event's, comes before the 412). A missing `location.latitude` or
 `location.longitude` is checked in the handler, before the service, so it is reported on its
 own, before the other field problems. The `/healthz` and `/readyz` bodies, Gin's
 `404 page not found` for unknown routes and the recovery middleware's 500 don't use this format yet.

@@ -197,9 +197,10 @@ func (s *TierService) change(ctx context.Context, id uuid.UUID, version int,
 	})
 }
 
-// lockTicketSetup is how a change to what an event sells (a tier or a ticket type) starts, in the
-// transaction of q: it locks the event (FOR UPDATE) and checks it isn't announced. It fails with ErrEventNotFound or
-// ErrTicketSetupLocked (announced, or cancelled, which an event only is after announcing).
+// lockTicketSetup is how a change to what an event sells (a tier, ticket type or price) starts,
+// in the transaction of q: it locks the event (FOR UPDATE) and checks it isn't announced. It
+// fails with ErrEventNotFound or ErrTicketSetupLocked (announced, or cancelled, which an event
+// only is after announcing).
 func lockTicketSetup(ctx context.Context, q *eventdb.Queries, eventID uuid.UUID) error {
 	row, err := q.GetEventForUpdate(ctx, eventID)
 	if errors.Is(err, pgx.ErrNoRows) {

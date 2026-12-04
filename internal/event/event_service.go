@@ -180,7 +180,8 @@ func toEventPage(rows []eventdb.Event, limit int) EventPage {
 // (the start must be in the future only if it changed: a draft whose date has passed can still be
 // renamed, but not moved into the past). It fails, storing nothing, with ErrEventNotFound,
 // ErrVersionMismatch, ErrEventNotDraft, an error from change, a *ValidationError (also for an
-// unknown series_id), or (when the layout changes) the errors of Create about the new layout.
+// unknown series_id), ErrEventHasPrices (the currency changes while a tier has a price), or (when
+// the layout changes) the errors of Create about the new layout.
 //
 // In one transaction: the event is read without a lock, its version and status checked and the
 // change applied; if the layout changes, the new layout's tree is locked and checked (the parent
@@ -231,6 +232,17 @@ func (s *EventService) Update(ctx context.Context, id uuid.UUID, version int, ch
 		}
 		if err := checkDraftVersion(row, expected); err != nil {
 			return err
+		}
+		if in.Currency != row.Currency {
+			// Prices are amounts in the currency. The event is locked, and a price is only created
+			// with it locked, so none can be added between this check and the commit.
+			hasPrices, err := q.EventHasTierPrices(ctx, id)
+			if err != nil {
+				return fmt.Errorf("check prices of event %s: %w", id, err)
+			}
+			if hasPrices {
+				return ErrEventHasPrices
+			}
 		}
 
 		p := toEventParams(hallID, in)

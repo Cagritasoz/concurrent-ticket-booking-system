@@ -9,7 +9,7 @@
 | GNU `make` | the Makefile | Windows: `pacman -S make` in MSYS2 and add `C:\msys64\usr\bin` to the **end** of PATH (it contains Unix tools such as `find.exe` that would otherwise hide the Windows ones). |
 | `golangci-lint` v2.15.0 | linting | Install the official binary into `$(go env GOPATH)/bin`, e.g. `curl -sSfL https://golangci-lint.run/install.sh \| sh -s -- -b "$(go env GOPATH)/bin" v2.15.0` (from a POSIX shell such as Git Bash). |
 | `sqlc` v1.31.1 | generates Go from the SQL queries (`make generate`) | `go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1` puts it into `$(go env GOPATH)/bin`. On Windows the build takes a few minutes (it compiles a WebAssembly build of the Postgres parser) and needs nothing else. Only needed when changing queries or migrations: the generated code is committed. |
-| Docker Desktop | local infrastructure, and the Postgres the tests start with Testcontainers | Check with `docker ps`. If it isn't running, the Postgres tests fail with "is Docker running?" (Testcontainers' own text in that message, "rootless Docker is not supported on Windows", is misleading). |
+| Docker Desktop | local infrastructure, and the Postgres the tests start with Testcontainers | Check with `docker ps`. If it isn't running, the Postgres tests fail with "is Docker running?" (Testcontainers' own text in that message, "rootless Docker is not supported on Windows", is misleading). With Docker running, the same message used to appear now and then in a full test run; `pgtest` now sets `DOCKER_HOST` on Windows to prevent that (see below). |
 
 If `go test -race` reports `-race requires cgo; enable cgo by setting CGO_ENABLED=1`, Go found no
 C compiler on PATH and turned cgo off. Install one, open a new terminal, and if
@@ -221,6 +221,10 @@ applies to later commands there.
     `main_test.go`). It removes the container after the tests; a test fails with a clear message if
     it's missing. If the process is killed, Testcontainers' Ryuk container removes it.
   - Under `go test -short` these tests are skipped.
+  - On Windows, `pgtest` sets `DOCKER_HOST` to Docker's default pipe (`npipe:////./pipe/docker_engine`)
+    unless it is already set. Without it, Testcontainers checks the pipe with `os.Stat`, which fails
+    with "all pipe instances are busy" while other test binaries of the same run use Docker; it then
+    reports "rootless Docker is not supported on Windows" and caches that for the whole package.
   - In `internal/platform/postgres` the tests live in the external test package
     (`package postgres_test`, not `package postgres`), because `pgtest` imports `postgres` and Go
     doesn't allow import cycles.

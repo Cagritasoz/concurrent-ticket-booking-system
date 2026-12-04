@@ -159,6 +159,11 @@ Unknown routes get Gin's default `404 page not found`.
 | PATCH | `/api/v1/admin/series/{id}` | `200` with the changed series and its new `ETag`, or `400` / `404` / `412` / `413` / `415` / `428` | **Change a series** (JSON Merge Patch). Needs `If-Match`. |
 | DELETE | `/api/v1/admin/series/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete an empty series.** Needs `If-Match`. |
 | GET | `/api/v1/admin/series/{id}/events?limit=20&cursor=...` | `200` with one page of events, or `400` / `404` | **List a series' events**, of every status, by start time, page by page. |
+| POST | `/api/v1/admin/events/{id}/tiers` | `201` with the tier, its `ETag` and a `Location` header, or `400` / `404` / `409` / `413` / `415` | **Create a ticket tier** of an event that isn't announced. |
+| GET | `/api/v1/admin/events/{id}/tiers` | `200` with `{"tiers": [...]}`, or `404` (no such event) | **List an event's tiers** in creation order, all at once. |
+| GET | `/api/v1/admin/tiers/{id}` | `200` with the tier and its `ETag`, or `404` | **Read a tier.** |
+| PATCH | `/api/v1/admin/tiers/{id}` | `200` with the changed tier and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a tier** (JSON Merge Patch) until its event is announced. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/tiers/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a tier** and its prices until its event is announced. Needs `If-Match`. |
 
 ### Admin API
 
@@ -494,6 +499,23 @@ with a name of up to 200 characters that needn't be unique, and an optional desc
   an event joins at the same moment, either the join commits first and the delete is a 409, or the
   delete does and the join is the 400 above.
 
+**Ticket tiers** (M1 step 9) are an event's price levels: where a ticket is. A tier names no
+section: what it sells is its tickets (later in step 9), each in a section, so a tier can cover
+several sections and a section can be split between tiers.
+
+```json
+{"name": "VIP", "description": null, "kind": "seated", "per_customer_limit": 4, "sold_as": "seat"}
+```
+
+- **`kind`** (`seated` or `standing`) is fixed at creation: in PATCH it is an unknown field.
+- **`sold_as`** is `seat` (the default) or `section` (boxes and tables, sold whole). It changes only
+  while the tier has no tickets (409). In PATCH, `null` is refused rather than meaning the default.
+- **`sold_via` isn't in the API** until passes exist: every tier sells single tickets.
+- **Names** (up to 100 characters) are unique in the event, ignoring case.
+- **Tiers change until the event is announced** (draft, submitted or confirmed); from then on, and
+  once cancelled, a change is a 409, before the version is checked. Each change locks the event and
+  then the tier, so an announcement can't pass it.
+
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
 yet (the hall reservation's end when there is one, else the show's); drafts never count.
@@ -528,8 +550,9 @@ application/problem+json`:
 | `404` | no section has the id, or the id isn't a UUID (also for `/sections/{id}/seats`) | "section not found" |
 | `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
 | `404` | deleting a row the section has no seat in | "row not found in this section" |
-| `404` | no event has the id, or the id isn't a UUID | "event not found" |
+| `404` | no event has the id, or the id isn't a UUID (also for `/events/{id}/tiers`) | "event not found" |
 | `404` | no series has the id, or the id isn't a UUID (also for `/series/{id}/events`) | "series not found" |
+| `404` | no tier has the id, or the id isn't a UUID | "tier not found" |
 | `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
 | `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
 | `409` | creating, renaming or restoring a hall onto a name another active hall of the venue has (ignoring case) | "another hall of this venue already has this name" |
@@ -543,6 +566,9 @@ application/problem+json`:
 | `409` | changing an event that isn't a draft | "event is not a draft: once submitted it changes through its lifecycle" |
 | `409` | deleting an announced or cancelled event | "event is announced: cancel it instead" |
 | `409` | deleting a series with events, or with passes | "series has events: only an empty series can be deleted" / "series has passes: only an empty series can be deleted" |
+| `409` | creating or renaming a tier onto a name another tier of the event has (ignoring case) | "another tier of this event already has this name" |
+| `409` | changing `sold_as` of a tier with tickets | "tier has tickets: sold_as can't change" |
+| `409` | creating, changing or deleting a tier of an announced or cancelled event | "event has been announced: its tiers can't change" |
 | `409` | deleting a venue, hall or layout any event is in | "events are in it: archive it instead, or delete its draft events first" |
 | `409` | archiving a venue, hall or layout while an upcoming event is held in it | "it has upcoming events: they must take place or be cancelled first" |
 | `409` | deactivating a layout with an event past the draft stage | "layout has events past the draft stage: it can't go back to a draft" |
@@ -558,7 +584,7 @@ application/problem+json`:
 
 The checks run in this order: the id (404), then `If-Match` (428 / 400), then the body (415, 413,
 400), then the service (404, 412, 409, 400; for a hall, a layout or a section, an archived
-parent's 409, and for a section an active layout's, comes before the 412). A missing `location.latitude` or
+parent's 409, for a section an active layout's, and for a tier an announced event's, comes before the 412). A missing `location.latitude` or
 `location.longitude` is checked in the handler, before the service, so it is reported on its
 own, before the other field problems. The `/healthz` and `/readyz` bodies, Gin's
 `404 page not found` for unknown routes and the recovery middleware's 500 don't use this format yet.

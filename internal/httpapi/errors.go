@@ -34,7 +34,8 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	case errors.Is(err, event.ErrVenueNotFound), errors.Is(err, event.ErrHallNotFound),
 		errors.Is(err, event.ErrLayoutNotFound), errors.Is(err, event.ErrSectionNotFound),
 		errors.Is(err, event.ErrSeatNotFound), errors.Is(err, event.ErrSeatRowNotFound),
-		errors.Is(err, event.ErrEventNotFound), errors.Is(err, event.ErrSeriesNotFound):
+		errors.Is(err, event.ErrEventNotFound), errors.Is(err, event.ErrSeriesNotFound),
+		errors.Is(err, event.ErrTierNotFound):
 		writeProblem(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, event.ErrVersionMismatch):
 		writeProblem(c, http.StatusPreconditionFailed, versionMismatchDetail)
@@ -86,6 +87,12 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	case errors.Is(err, event.ErrVenuePlaceLocked):
 		writeProblem(c, http.StatusConflict,
 			"venue's address, location and time zone can't change: confirmed events are in it (a venue that moves is a new venue)")
+	case errors.Is(err, event.ErrTierNameTaken):
+		writeProblem(c, http.StatusConflict, "another tier of this event already has this name")
+	case errors.Is(err, event.ErrTierHasTickets):
+		writeProblem(c, http.StatusConflict, "tier has tickets: sold_as can't change")
+	case errors.Is(err, event.ErrTicketSetupLocked):
+		writeProblem(c, http.StatusConflict, "event has been announced: its tiers can't change")
 	default: // Handle unexpected errors.
 		logger.ErrorContext(c.Request.Context(), "request failed", "error", err)
 		writeProblem(c, http.StatusInternalServerError, "")

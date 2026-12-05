@@ -159,7 +159,7 @@ func TestTierPrices_ConflictsWithCurrencyAndAnnouncing(t *testing.T) {
 		confirmed_at = now(), announced_at = now() WHERE id = $1`, s.eventID); err != nil {
 		t.Fatalf("announce: %v", err)
 	}
-	const locked = "event has been announced: its tiers, ticket types and prices can't change"
+	const locked = "event has been announced: its tiers, ticket types, prices and tickets can't change"
 	checkProblem(t, post(t, router, s.tierPricesURL, "application/json", `{"ticket_type_id": "`+s.adultID+`", "amount": 1}`),
 		http.StatusConflict, problemJSON(409, locked, s.tierPricesURL))
 	checkProblem(t, patch(t, router, path, `"1"`, `{"amount": 1}`), http.StatusConflict, problemJSON(409, locked, path))

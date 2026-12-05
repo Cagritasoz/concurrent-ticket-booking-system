@@ -31,7 +31,7 @@
   service and endpoints (draft events), the rules events bring to the venue tree, and series.
 - **In progress:** part 4 of M1 (step 9), in six stops: tiers, ticket types, prices, seated tickets,
   standing tickets and tiers sold as whole sections, and what tickets block elsewhere.
-- **Next:** seated tickets; tiers, ticket types and prices are done.
+- **Next:** standing tickets and tiers sold as whole sections; tiers, ticket types, prices and seated tickets (putting seats in a tier and taking them out) are done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -468,6 +468,20 @@ standing section.
   constraint names, every rule and refusal, waiting for an announcement in progress, a tier
   deleted while a price waits for it, ten concurrent creates of one pair with one winner, the
   currency rule, a failing database, and every endpoint through the whole stack.
+  Seated tickets, first part: `tickets.sql` (check a selection of sections and seats against the
+  layout, count it, list seats in other tiers, create tickets in one `INSERT … SELECT` that skips
+  seats with a ticket, move them between tiers, take them out of a tier, and delete a tier's or an
+  event's tickets) and `TicketService.AddSeats` behind `POST /tiers/{id}/seats`: the event locked,
+  the layout active and locked `FOR SHARE`, the ids checked, at most 50,000 seats, seats in other
+  tiers a 409 unless `"move": true`. Deleting a tier or a draft event now deletes its tickets first
+  (`EventService.Delete` locks the event for that). Tests: every query, every rule and refusal, the
+  limit, two concurrent requests for one section with one winner, and the endpoint through the
+  whole stack. Seated tickets, second part: `TicketService.RemoveSeats` behind `POST
+  /tiers/{id}/seats/remove`, deleting the selected seats' tickets of the tier (the layout needn't
+  be active), with the same checks shared with adding; both read the tier again once the event is
+  locked, so a tier deleted meanwhile is a 404. Tests: every rule and refusal, a tier deleted while
+  a change waits for the lock, the endpoint through the whole stack, and each test checked by
+  breaking the code it guards.
 
 ### Planned M1 endpoints
 
@@ -485,6 +499,7 @@ Paths are under `/api/v1/admin`. They are a plan and can change when each step i
 | 9 | `POST /events/{id}/tiers`, `GET /events/{id}/tiers`, `GET /tiers/{id}`, `PATCH /tiers/{id}`, `DELETE /tiers/{id}` | Manage an event's ticket tiers |
 | 9 | `POST /events/{id}/ticket-types`, `GET /events/{id}/ticket-types`, `GET /ticket-types/{id}`, `PATCH /ticket-types/{id}`, `DELETE /ticket-types/{id}` | Manage an event's ticket types |
 | 9 | `POST /tiers/{id}/prices`, `GET /events/{id}/prices`, `GET /tiers/{id}/prices/{ticket_type_id}`, `PATCH /tiers/{id}/prices/{ticket_type_id}`, `DELETE /tiers/{id}/prices/{ticket_type_id}` | Manage an event's prices: one per tier and ticket type |
+| 9 | `POST /tiers/{id}/seats`, `POST /tiers/{id}/seats/remove` | Put seats in a seated tier (one ticket per seat; `"move": true` moves seats from other tiers) and take them out |
 | 10 | `POST /events/{id}/submit`, `POST /events/{id}/confirm`, `POST /events/{id}/decline`, `POST /events/{id}/withdraw`, `POST /events/{id}/announce`, `POST /events/{id}/reschedule`, `GET /events/{id}/tickets` | Take an event through its lifecycle and list its tickets |
 | 11 | `POST /events/{id}/cancel`, `POST /layouts/{id}/copy` | Cancel an event; copy a frozen layout to change it |
 

@@ -54,7 +54,7 @@ func (s *TierService) Create(ctx context.Context, eventID uuid.UUID, in TierInpu
 	var created Tier
 	err = postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		if err := lockTicketSetup(ctx, q, eventID); err != nil {
+		if _, err := lockTicketSetup(ctx, q, eventID); err != nil {
 			return err
 		}
 		row, err := q.CreateTier(ctx, eventdb.CreateTierParams{
@@ -145,11 +145,14 @@ func (s *TierService) Update(ctx context.Context, id uuid.UUID, version int, cha
 	return updated, nil
 }
 
-// Delete removes the tier with this id and its prices. It fails with ErrTierNotFound,
-// ErrTicketSetupLocked or ErrVersionMismatch. Once tickets can be created (later in M1 step 9),
-// the tier's tickets are deleted here first.
+// Delete removes the tier with this id, its tickets (first: they have no ON DELETE) and its
+// prices. It fails with ErrTierNotFound, ErrTicketSetupLocked or ErrVersionMismatch.
 func (s *TierService) Delete(ctx context.Context, id uuid.UUID, version int) error {
 	return s.change(ctx, id, version, func(q *eventdb.Queries, row eventdb.TicketTier) error {
+		// The event is locked (see change), so no ticket can be added between the two deletes.
+		if _, err := q.DeleteTierTickets(ctx, id); err != nil {
+			return fmt.Errorf("delete tickets of tier %s: %w", id, err)
+		}
 		if _, err := q.DeleteTier(ctx, eventdb.DeleteTierParams{ID: id, Version: row.Version}); err != nil {
 			return fmt.Errorf("delete tier %s: %w", id, err)
 		}
@@ -177,7 +180,7 @@ func (s *TierService) change(ctx context.Context, id uuid.UUID, version int,
 		if err != nil {
 			return fmt.Errorf("get tier %s: %w", id, err)
 		}
-		if err := lockTicketSetup(ctx, q, row.EventID); errors.Is(err, ErrEventNotFound) {
+		if _, err := lockTicketSetup(ctx, q, row.EventID); errors.Is(err, ErrEventNotFound) {
 			return ErrTierNotFound // the event was deleted after the read above, and the tier with it
 		} else if err != nil {
 			return err
@@ -197,22 +200,22 @@ func (s *TierService) change(ctx context.Context, id uuid.UUID, version int,
 	})
 }
 
-// lockTicketSetup is how a change to what an event sells (a tier, ticket type or price) starts,
-// in the transaction of q: it locks the event (FOR UPDATE) and checks it isn't announced. It
-// fails with ErrEventNotFound or ErrTicketSetupLocked (announced, or cancelled, which an event
-// only is after announcing).
-func lockTicketSetup(ctx context.Context, q *eventdb.Queries, eventID uuid.UUID) error {
+// lockTicketSetup is how a change to what an event sells (a tier, ticket type, price or ticket)
+// starts, in the transaction of q: it locks the event (FOR UPDATE), checks it isn't announced and
+// returns it. It fails with ErrEventNotFound or ErrTicketSetupLocked (announced, or cancelled,
+// which an event only is after announcing).
+func lockTicketSetup(ctx context.Context, q *eventdb.Queries, eventID uuid.UUID) (eventdb.Event, error) {
 	row, err := q.GetEventForUpdate(ctx, eventID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrEventNotFound
+		return eventdb.Event{}, ErrEventNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("lock event %s: %w", eventID, err)
+		return eventdb.Event{}, fmt.Errorf("lock event %s: %w", eventID, err)
 	}
 	switch EventStatus(row.Status) {
 	case EventDraft, EventSubmitted, EventConfirmed:
-		return nil
+		return row, nil
 	default:
-		return ErrTicketSetupLocked
+		return eventdb.Event{}, ErrTicketSetupLocked
 	}
 }

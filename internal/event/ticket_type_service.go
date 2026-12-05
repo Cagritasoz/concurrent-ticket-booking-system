@@ -54,7 +54,7 @@ func (s *TicketTypeService) Create(ctx context.Context, eventID uuid.UUID, in Ti
 	var created TicketType
 	err = postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		if err := lockTicketSetup(ctx, q, eventID); err != nil {
+		if _, err := lockTicketSetup(ctx, q, eventID); err != nil {
 			return err
 		}
 		row, err := q.CreateTicketType(ctx, eventdb.CreateTicketTypeParams{
@@ -160,7 +160,7 @@ func (s *TicketTypeService) change(ctx context.Context, id uuid.UUID, version in
 		if err != nil {
 			return fmt.Errorf("get ticket type %s: %w", id, err)
 		}
-		if err := lockTicketSetup(ctx, q, row.EventID); errors.Is(err, ErrEventNotFound) {
+		if _, err := lockTicketSetup(ctx, q, row.EventID); errors.Is(err, ErrEventNotFound) {
 			return ErrTicketTypeNotFound // the event was deleted after the read above, and the type with it
 		} else if err != nil {
 			return err

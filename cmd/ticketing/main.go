@@ -103,10 +103,11 @@ func run(ctx context.Context) error {
 	tiers := event.NewTierService(pool)
 	ticketTypes := event.NewTicketTypeService(pool)
 	prices := event.NewTierPriceService(pool)
+	tickets := event.NewTicketService(pool)
 
 	readiness := &httpapi.Readiness{} // Set to false as its zero value.
 	router := httpapi.NewRouter(logger, readiness, pool, venues, halls, layouts, sections, seats, events, series, tiers,
-		ticketTypes, prices)
+		ticketTypes, prices, tickets)
 
 	// Open the port first, then mark the app ready: /readyz only says "ready" once we can
 	// actually accept connections.

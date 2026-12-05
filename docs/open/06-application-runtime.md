@@ -152,7 +152,7 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/events?status=announced&limit=20&cursor=...` | `200` with one page of events, or `400` (bad `status`, `limit` or `cursor`) | **List events** of one status, by start time, page by page. |
 | GET | `/api/v1/admin/events/{id}` | `200` with the event and its `ETag`, or `404` | **Read an event**, of any status. |
 | PATCH | `/api/v1/admin/events/{id}` | `200` with the changed event and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a draft event** (JSON Merge Patch). Needs `If-Match`. |
-| DELETE | `/api/v1/admin/events/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete an event** that isn't announced yet. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/events/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete an event** that isn't announced yet, with its tickets. Needs `If-Match`. |
 | POST | `/api/v1/admin/series` | `201` with the series, its `ETag` and a `Location` header, or `400` / `413` / `415` | **Create a series.** |
 | GET | `/api/v1/admin/series?limit=20&cursor=...` | `200` with one page of series, or `400` (bad `limit` or `cursor`) | **List series** by name, page by page. |
 | GET | `/api/v1/admin/series/{id}` | `200` with the series and its `ETag`, or `404` | **Read a series.** |
@@ -163,7 +163,7 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/events/{id}/tiers` | `200` with `{"tiers": [...]}`, or `404` (no such event) | **List an event's tiers** in creation order, all at once. |
 | GET | `/api/v1/admin/tiers/{id}` | `200` with the tier and its `ETag`, or `404` | **Read a tier.** |
 | PATCH | `/api/v1/admin/tiers/{id}` | `200` with the changed tier and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a tier** (JSON Merge Patch) until its event is announced. Needs `If-Match`. |
-| DELETE | `/api/v1/admin/tiers/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a tier** and its prices until its event is announced. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/tiers/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a tier** with its tickets and prices until its event is announced. Needs `If-Match`. |
 | POST | `/api/v1/admin/events/{id}/ticket-types` | `201` with the ticket type, its `ETag` and a `Location` header, or `400` / `404` / `409` / `413` / `415` | **Create a ticket type** of an event that isn't announced. |
 | GET | `/api/v1/admin/events/{id}/ticket-types` | `200` with `{"ticket_types": [...]}`, or `404` (no such event) | **List an event's ticket types** in creation order, admin-only ones included, all at once. |
 | GET | `/api/v1/admin/ticket-types/{id}` | `200` with the ticket type and its `ETag`, or `404` | **Read a ticket type.** |
@@ -174,6 +174,8 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/tiers/{id}/prices/{ticket_type_id}` | `200` with the price and its `ETag`, or `404` | **Read a price.** |
 | PATCH | `/api/v1/admin/tiers/{id}/prices/{ticket_type_id}` | `200` with the changed price and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a price's amount** (JSON Merge Patch) until its event is announced. Needs `If-Match`. |
 | DELETE | `/api/v1/admin/tiers/{id}/prices/{ticket_type_id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a price**: the type is no longer sold in the tier. Needs `If-Match`. |
+| POST | `/api/v1/admin/tiers/{id}/seats` | `200` with `{"created": n, "moved": n}`, or `400` / `404` / `409` / `413` / `415` | **Put seats in a seated tier**: one ticket per seat, until its event is announced. |
+| POST | `/api/v1/admin/tiers/{id}/seats/remove` | `200` with `{"removed": n}`, or `400` / `404` / `409` / `413` / `415` | **Take seats out of a seated tier**: deletes their tickets of this tier, until its event is announced. |
 
 ### Admin API
 
@@ -561,6 +563,45 @@ without a price in a tier isn't sold there.
 - **Deleting a tier or a ticket type deletes its prices.** Prices change until the event is
   announced, with the same lock and 409 as tiers.
 
+
+**Seats in a tier** (M1 step 9) are what a seated tier sells: putting a seat in a tier creates its
+ticket, one row of `tickets` for this event, seat and tier. A seat without a ticket isn't on sale.
+`POST /tiers/{id}/seats` names the seats two ways, which add up:
+
+```json
+{"section_ids": ["<Block 101>"], "seat_ids": ["<102 A-1>", "<102 A-2>"], "move": false}
+```
+
+The answer is `200` with `{"created": 6, "moved": 0}`. In one transaction, with the event locked:
+
+1. The tier must be seated (a standing tier is a 409, refused before the event's lock is awaited:
+   a tier's kind never changes), and its event not announced (409). A tier deleted while the
+   request waits for the event's lock is a 404: the tier is read again once the event is locked.
+2. The event's layout must be active, with its hall and venue not archived (409); it is locked
+   `FOR SHARE`, so it stays active until the commit.
+3. Every id must be a seated section, or a seat, of the event's layout: the others are named in a
+   400 on `section_ids` / `seat_ids`, both at once.
+4. At most 50,000 seats in one request (400).
+5. A seat already in **another** tier refuses the whole request (409, naming up to 10), unless
+   `"move": true`: then its ticket moves to this tier.
+6. One ticket is created per seat that has none, in one `INSERT … SELECT` from `seats`. A seat
+   already in this tier is left alone, so a repeated request creates nothing.
+
+A seat is in at most one tier of an event (one ticket per seat and event, a unique index). Two
+requests for the same seats at once queue on the event's lock: one wins, the other sees its
+tickets. **Deleting a tier deletes its tickets**, and **deleting a draft event deletes all of its
+tickets**, first, since tickets have no `ON DELETE`.
+
+**Taking seats out of a tier** is `POST /tiers/{id}/seats/remove`, with the same selection and no
+`move`: `{"section_ids": [...], "seat_ids": [...]}`. It deletes the selected seats' tickets **of
+this tier** and answers `200` with `{"removed": n}`; selected seats in another tier, or in none,
+are left alone, so a repeated request removes nothing. Its checks are those of adding without the
+layout's: the tier seated, the event locked and not announced, the ids the layout's, at most
+50,000 seats. The layout needn't be active, since removing is how a draft event's seats are freed
+before its layout changes. It is a `POST` action rather than `DELETE /tiers/{id}/seats` because
+the selection is a JSON body, which many clients and proxies drop from a `DELETE`. Standing places
+come later in step 9.
+
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
 yet (the hall reservation's end when there is one, else the show's); drafts never count.
@@ -589,6 +630,7 @@ application/problem+json`:
 | `400` | a list query with a `status` other than `active` or `archived`, a `limit` that isn't a whole number from 1 to 100, or a `cursor` that isn't a `next_cursor` | "the request has invalid fields; see errors", with `field` `status`, `limit` or `cursor` |
 | `400` | a body that can't be read: empty, not valid JSON, a value of the wrong type, an unknown field, more than one object | what is wrong, e.g. `unknown field "nmae"` or `location.latitude must be a number` |
 | `400` | an `If-Match` that isn't one ETag as the API sends it | "the If-Match header must be one ETag exactly as this API sent it, e.g. \"3\"" |
+| `400` | putting more than 50,000 seats in a tier, or taking them out, in one request | "the request names N seats: at most 50000 in one request" |
 | `404` | no venue has the id, or the id isn't a UUID (also for `/venues/{id}/halls`) | "venue not found" |
 | `404` | no hall has the id, or the id isn't a UUID (also for `/halls/{id}/layouts`) | "hall not found" |
 | `404` | no layout has the id, or the id isn't a UUID (also for `/layouts/{id}/sections`) | "layout not found" |
@@ -618,7 +660,10 @@ application/problem+json`:
 | `409` | creating or renaming a ticket type onto a name another type of the event has (ignoring case) | "another ticket type of this event already has this name" |
 | `409` | pricing a ticket type in a tier that already has a price for it | "this ticket type already has a price in this tier: change it instead" |
 | `409` | changing the currency of an event with prices | "event has prices: its currency can't change" |
-| `409` | creating, changing or deleting a tier, ticket type or price of an announced or cancelled event | "event has been announced: its tiers, ticket types and prices can't change" |
+| `409` | putting seats in, or taking them out of, a standing tier | "tier is standing: it is given places, not seats" |
+| `409` | putting seats in a tier when some are in another tier of the event, without `"move": true` | "N seats are in other tiers: Block 101 A-1 (Stalls), …: send "move": true to move them to this tier", naming up to 10 |
+| `409` | putting seats in a tier when the event's layout isn't active (or its hall or venue is archived) | "layout is not active" / "layout is archived: restore it first" / … |
+| `409` | creating, changing or deleting a tier, ticket type, price or ticket of an announced or cancelled event | "event has been announced: its tiers, ticket types, prices and tickets can't change" |
 | `409` | deleting a venue, hall or layout any event is in | "events are in it: archive it instead, or delete its draft events first" |
 | `409` | archiving a venue, hall or layout while an upcoming event is held in it | "it has upcoming events: they must take place or be cancelled first" |
 | `409` | deactivating a layout with an event past the draft stage | "layout has events past the draft stage: it can't go back to a draft" |

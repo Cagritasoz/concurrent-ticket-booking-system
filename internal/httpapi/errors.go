@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -27,6 +28,8 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	var (
 		invalid       *event.ValidationError
 		emptySections *event.EmptySeatedSectionsError
+		tooMany       *event.TooManyTicketsError
+		inOtherTiers  *event.SeatsInOtherTiersError
 	)
 	switch {
 	case errors.As(err, &invalid): // errors.As also fills invalid, so its Fields can be sent
@@ -98,8 +101,15 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "this ticket type already has a price in this tier: change it instead")
 	case errors.Is(err, event.ErrEventHasPrices):
 		writeProblem(c, http.StatusConflict, "event has prices: its currency can't change")
+	case errors.Is(err, event.ErrTierNotSeated):
+		writeProblem(c, http.StatusConflict, "tier is standing: it is given places, not seats")
+	case errors.As(err, &tooMany):
+		writeProblem(c, http.StatusBadRequest, fmt.Sprintf(
+			"the request names %d seats: at most %d in one request", tooMany.Seats, event.MaxTicketsPerRequest))
+	case errors.As(err, &inOtherTiers):
+		writeProblem(c, http.StatusConflict, inOtherTiers.Error()+`: send "move": true to move them to this tier`)
 	case errors.Is(err, event.ErrTicketSetupLocked):
-		writeProblem(c, http.StatusConflict, "event has been announced: its tiers, ticket types and prices can't change")
+		writeProblem(c, http.StatusConflict, "event has been announced: its tiers, ticket types, prices and tickets can't change")
 	default: // Handle unexpected errors.
 		logger.ErrorContext(c.Request.Context(), "request failed", "error", err)
 		writeProblem(c, http.StatusInternalServerError, "")

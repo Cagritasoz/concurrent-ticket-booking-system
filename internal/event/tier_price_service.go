@@ -63,7 +63,7 @@ func (s *TierPriceService) Create(ctx context.Context, tierID uuid.UUID, in Tier
 		if err != nil {
 			return fmt.Errorf("get tier %s: %w", tierID, err)
 		}
-		if err := lockTicketSetup(ctx, q, tier.EventID); errors.Is(err, ErrEventNotFound) {
+		if _, err := lockTicketSetup(ctx, q, tier.EventID); errors.Is(err, ErrEventNotFound) {
 			return ErrTierNotFound // the event was deleted after the read above, and the tier with it
 		} else if err != nil {
 			return err
@@ -171,7 +171,7 @@ func (s *TierPriceService) change(ctx context.Context, tierID, ticketTypeID uuid
 		if err != nil {
 			return fmt.Errorf("get price of ticket type %s in tier %s: %w", ticketTypeID, tierID, err)
 		}
-		if err := lockTicketSetup(ctx, q, row.EventID); errors.Is(err, ErrEventNotFound) {
+		if _, err := lockTicketSetup(ctx, q, row.EventID); errors.Is(err, ErrEventNotFound) {
 			return ErrTierPriceNotFound // the event was deleted after the read above, and the price with it
 		} else if err != nil {
 			return err

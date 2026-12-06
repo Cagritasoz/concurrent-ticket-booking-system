@@ -141,6 +141,8 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	ticketRoutes := ticketHandler{service: tickets, logger: logger}
 	admin.POST("/tiers/:id/seats", ticketRoutes.addSeats)
 	admin.POST("/tiers/:id/seats/remove", ticketRoutes.removeSeats)
+	admin.PUT("/tiers/:id/places/:section_id", ticketRoutes.setPlaces)
+	admin.GET("/tiers/:id/places", ticketRoutes.listPlaces)
 
 	return router
 }

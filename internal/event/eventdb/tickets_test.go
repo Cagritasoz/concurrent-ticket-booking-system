@@ -334,3 +334,83 @@ func TestDeleteTierAndEventTickets(t *testing.T) {
 		t.Errorf("the other event's tickets: got %v, want Block 101's 5", got)
 	}
 }
+
+// places gives the standing tier n places in the section and fails the test on an error.
+func (m seatMap) places(t *testing.T, tier eventdb.TicketTier, section eventdb.Section, n int32) {
+	t.Helper()
+	created, err := m.q.CreateStandingTickets(t.Context(), eventdb.CreateStandingTicketsParams{
+		EventID: tier.EventID, TierID: tier.ID, SectionID: section.ID, Places: n})
+	if err != nil || created != int64(n) {
+		t.Fatalf("CreateStandingTickets %d in %s: got %d, %v", n, tier.Name, created, err)
+	}
+}
+
+func TestStandingTickets_CreateCountListAndDelete(t *testing.T) {
+	m := newSeatMap(t)
+	terrace := createSection(t, m.q, standing(m.layout.ID, "Terrace", 4))
+	ga := createTier(t, m.q, tierIn(m.event.ID, "General Admission"))
+	m.places(t, m.pit, m.floor, 300)
+	m.places(t, ga, m.floor, 100)
+	m.places(t, ga, terrace, 20)
+	// Another event's places of the same Floor count for that event only.
+	other := createEvent(t, m.q, eventIn(m.layout, "Duman, second night", 15))
+	m.places(t, createTier(t, m.q, tierIn(other.ID, "Pit")), m.floor, 7)
+
+	count := func(name string, n int64, err error, want int64) {
+		t.Helper()
+		if err != nil || n != want {
+			t.Errorf("%s: got %d, %v; want %d", name, n, err, want)
+		}
+	}
+	n, err := m.q.CountTierPlaces(t.Context(), eventdb.CountTierPlacesParams{SectionID: m.floor.ID, TierID: ga.ID})
+	count("GA's Floor places", n, err, 100)
+	n, err = m.q.CountSectionPlaces(t.Context(), eventdb.CountSectionPlacesParams{SectionID: m.floor.ID, EventID: m.event.ID})
+	count("the Floor's places in the event", n, err, 400)
+
+	list, err := m.q.ListTierPlaces(t.Context(), ga.ID)
+	want := []eventdb.ListTierPlacesRow{
+		{SectionID: m.floor.ID, SectionName: "Floor", Capacity: 500, Places: 100},
+		{SectionID: terrace.ID, SectionName: "Terrace", Capacity: 500, Places: 20},
+	}
+	if err != nil || !slices.Equal(list, want) {
+		t.Errorf("ListTierPlaces of GA: got %v, %v; want %v", list, err, want)
+	}
+	if list, err := m.q.ListTierPlaces(t.Context(), m.stalls.ID); err != nil || len(list) != 0 {
+		t.Errorf("ListTierPlaces of a tier without places: got %v, %v; want none", list, err)
+	}
+
+	// Delete takes at most what the tier has there, and nothing of other tiers or sections.
+	n, err = m.q.DeleteStandingTickets(t.Context(), eventdb.DeleteStandingTicketsParams{SectionID: m.floor.ID, TierID: ga.ID, Places: 30})
+	count("delete 30 of GA's Floor", n, err, 30)
+	n, err = m.q.DeleteStandingTickets(t.Context(), eventdb.DeleteStandingTicketsParams{SectionID: m.floor.ID, TierID: ga.ID, Places: 1000})
+	count("delete 1000 of GA's Floor", n, err, 70)
+	n, err = m.q.CountSectionPlaces(t.Context(), eventdb.CountSectionPlacesParams{SectionID: m.floor.ID, EventID: m.event.ID})
+	count("the Floor's places once GA's are gone", n, err, 300)
+	n, err = m.q.CountTierPlaces(t.Context(), eventdb.CountTierPlacesParams{SectionID: terrace.ID, TierID: ga.ID})
+	count("GA's Terrace places", n, err, 20)
+}
+
+// The foreign keys keep standing tickets in standing tiers of the event and standing sections;
+// with no seat, they don't touch the one-ticket-per-seat index.
+func TestCreateStandingTickets_TierAndSectionMustBeStanding(t *testing.T) {
+	m := newSeatMap(t)
+	create := func(tier eventdb.TicketTier, eventID, sectionID uuid.UUID) error {
+		_, err := m.q.CreateStandingTickets(t.Context(), eventdb.CreateStandingTicketsParams{
+			EventID: eventID, TierID: tier.ID, SectionID: sectionID, Places: 1})
+		return err
+	}
+	other := createEvent(t, m.q, eventIn(m.layout, "Duman, second night", 15))
+	for _, c := range []struct {
+		name, constraint string
+		err              error
+	}{
+		{"a seated tier", "tickets_tier_id_fkey", create(m.stalls, m.event.ID, m.floor.ID)},
+		{"another event's tier", "tickets_tier_id_fkey", create(m.pit, other.ID, m.floor.ID)},
+		{"a seated section", "tickets_section_id_fkey", create(m.pit, m.event.ID, m.b101.ID)},
+	} {
+		if !postgres.IsForeignKeyViolation(c.err, c.constraint) {
+			t.Errorf("%s: got %v, want a violation of %s", c.name, c.err, c.constraint)
+		}
+	}
+	m.places(t, m.pit, m.floor, 2) // two places, both without a seat
+}

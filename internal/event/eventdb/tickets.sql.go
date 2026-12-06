@@ -11,6 +11,25 @@ import (
 	"uuid"
 )
 
+const countSectionPlaces = `-- name: CountSectionPlaces :one
+SELECT count(*) FROM tickets
+WHERE section_id = $1 AND event_id = $2
+`
+
+type CountSectionPlacesParams struct {
+	SectionID uuid.UUID
+	EventID   uuid.UUID
+}
+
+// CountSectionPlaces counts the section's tickets in the event, of every tier: what its capacity
+// has to hold. Run it with the event locked, so no tier changes its places until the commit.
+func (q *Queries) CountSectionPlaces(ctx context.Context, arg CountSectionPlacesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countSectionPlaces, arg.SectionID, arg.EventID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSelectedSeats = `-- name: CountSelectedSeats :one
 SELECT count(*) FROM seats s
 WHERE s.section_id = ANY($1::uuid[]) OR s.id = ANY($2::uuid[])
@@ -26,6 +45,28 @@ type CountSelectedSeatsParams struct {
 // the primary key single seats.
 func (q *Queries) CountSelectedSeats(ctx context.Context, arg CountSelectedSeatsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countSelectedSeats, arg.SectionIds, arg.SeatIds)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTierPlaces = `-- name: CountTierPlaces :one
+
+SELECT count(*) FROM tickets
+WHERE section_id = $1 AND tier_id = $2
+`
+
+type CountTierPlacesParams struct {
+	SectionID uuid.UUID
+	TierID    uuid.UUID
+}
+
+// Standing tickets: a standing tier is given a number of places in a standing section, one
+// ticket per place, with no seat. Setting the number creates or deletes the difference.
+// CountTierPlaces counts the tier's tickets in the section: how many places of it the tier has.
+// tickets_section_id_event_id_idx finds the section's tickets.
+func (q *Queries) CountTierPlaces(ctx context.Context, arg CountTierPlacesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTierPlaces, arg.SectionID, arg.TierID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -62,6 +103,37 @@ func (q *Queries) CreateSeatedTickets(ctx context.Context, arg CreateSeatedTicke
 		arg.SectionIds,
 		arg.SeatIds,
 		arg.LayoutID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createStandingTickets = `-- name: CreateStandingTickets :execrows
+INSERT INTO tickets (event_id, tier_id, kind, section_id)
+SELECT $1::uuid, $2::uuid, 'standing', $3::uuid
+FROM generate_series(1, $4::integer)
+`
+
+type CreateStandingTicketsParams struct {
+	EventID   uuid.UUID
+	TierID    uuid.UUID
+	SectionID uuid.UUID
+	Places    int32
+}
+
+// CreateStandingTickets gives the standing tier places more places in the standing section: one
+// available ticket each, in one INSERT ... SELECT from generate_series, and returns how many it
+// created. A tier or section that isn't standing, or a tier of another event, breaks
+// tickets_tier_id_fkey or tickets_section_id_fkey. That the section is in the event's layout and
+// that its tickets fit its capacity are the service's checks.
+func (q *Queries) CreateStandingTickets(ctx context.Context, arg CreateStandingTicketsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createStandingTickets,
+		arg.EventID,
+		arg.TierID,
+		arg.SectionID,
+		arg.Places,
 	)
 	if err != nil {
 		return 0, err
@@ -109,6 +181,34 @@ func (q *Queries) DeleteSeatedTickets(ctx context.Context, arg DeleteSeatedTicke
 		arg.SectionIds,
 		arg.SeatIds,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteStandingTickets = `-- name: DeleteStandingTickets :execrows
+DELETE FROM tickets
+WHERE id IN (
+    SELECT t.id FROM tickets t
+    WHERE t.section_id = $1 AND t.tier_id = $2 AND t.status = 'available'
+    ORDER BY t.created_at DESC, t.id
+    LIMIT $3::integer
+)
+`
+
+type DeleteStandingTicketsParams struct {
+	SectionID uuid.UUID
+	TierID    uuid.UUID
+	Places    int32
+}
+
+// DeleteStandingTickets takes places away from the tier in the section: it deletes up to places
+// of its available tickets there, the newest first, and returns how many. Before the event is
+// announced every ticket is available; after it, taking places off sale kills them instead (M1
+// step 11).
+func (q *Queries) DeleteStandingTickets(ctx context.Context, arg DeleteStandingTicketsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteStandingTickets, arg.SectionID, arg.TierID, arg.Places)
 	if err != nil {
 		return 0, err
 	}
@@ -266,6 +366,51 @@ func (q *Queries) ListSelectedSeatsInOtherTiers(ctx context.Context, arg ListSel
 			&i.SeatLabel,
 			&i.TierName,
 			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTierPlaces = `-- name: ListTierPlaces :many
+SELECT sec.id AS section_id, sec.name AS section_name, sec.capacity::integer AS capacity,
+       count(*) AS places
+FROM tickets t
+JOIN sections sec ON sec.id = t.section_id
+WHERE t.tier_id = $1
+GROUP BY sec.id
+ORDER BY sec.position, sec.name
+`
+
+type ListTierPlacesRow struct {
+	SectionID   uuid.UUID
+	SectionName string
+	Capacity    int32
+	Places      int64
+}
+
+// ListTierPlaces returns, for each section where the tier has places, the section, its capacity
+// and how many places the tier has, in the layout's order. A tier without places gives an empty
+// slice. tickets_tier_id_status_idx finds the tier's tickets.
+func (q *Queries) ListTierPlaces(ctx context.Context, tierID uuid.UUID) ([]ListTierPlacesRow, error) {
+	rows, err := q.db.Query(ctx, listTierPlaces, tierID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTierPlacesRow{}
+	for rows.Next() {
+		var i ListTierPlacesRow
+		if err := rows.Scan(
+			&i.SectionID,
+			&i.SectionName,
+			&i.Capacity,
+			&i.Places,
 		); err != nil {
 			return nil, err
 		}

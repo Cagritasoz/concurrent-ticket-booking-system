@@ -3,6 +3,7 @@ package event_test
 import (
 	"errors"
 	"maps"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -412,6 +413,11 @@ func TestTicketService_TierDeletedMeanwhileIsTierNotFound(t *testing.T) {
 			_, err := tt.tickets.RemoveSeats(t.Context(), tt.vip.ID, sections(tt.b101, tt.b102))
 			return err
 		},
+		"set places": func(tt ticketTree) error {
+			places := 10
+			_, err := tt.tickets.SetPlaces(t.Context(), tt.pit.ID, tt.floor.ID, &places)
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tt := newTicketTree(t)
@@ -426,8 +432,10 @@ func TestTicketService_TierDeletedMeanwhileIsTierNotFound(t *testing.T) {
 			if _, err := q.GetEventForUpdate(t.Context(), tt.event.ID); err != nil { // as TierService.Delete does
 				t.Fatalf("lock event: %v", err)
 			}
-			if n, err := q.DeleteTier(t.Context(), eventdb.DeleteTierParams{ID: tt.vip.ID, Version: 1}); n != 1 || err != nil {
-				t.Fatalf("delete tier: %d, %v", n, err)
+			for _, tier := range []event.Tier{tt.vip, tt.pit} { // the seated and the standing tier
+				if n, err := q.DeleteTier(t.Context(), eventdb.DeleteTierParams{ID: tier.ID, Version: 1}); n != 1 || err != nil {
+					t.Fatalf("delete %s: %d, %v", tier.Name, n, err)
+				}
 			}
 
 			done := make(chan error, 1)
@@ -459,17 +467,271 @@ func TestTicketService_TiersAndEventsWithTicketsCanBeDeleted(t *testing.T) {
 	tt.checkTickets(t, map[string]string{})
 }
 
-func TestTicketServiceAddSeats_DatabaseFailureIsNoneOfTheModulesErrors(t *testing.T) {
+func TestTicketService_DatabaseFailureIsNoneOfTheModulesErrors(t *testing.T) {
 	tt := newTicketTree(t)
 	tt.pool.Close() // every query now fails; Close may be called again by the cleanup
 
 	_, addErr := tt.tickets.AddSeats(t.Context(), tt.stalls.ID, sections(tt.b101), false)
 	_, removeErr := tt.tickets.RemoveSeats(t.Context(), tt.stalls.ID, sections(tt.b101))
-	for name, err := range map[string]error{"add": addErr, "remove": removeErr} {
+	places := 10
+	_, setErr := tt.tickets.SetPlaces(t.Context(), tt.pit.ID, tt.floor.ID, &places)
+	_, listErr := tt.tickets.ListPlaces(t.Context(), tt.pit.ID)
+	for name, err := range map[string]error{"add": addErr, "remove": removeErr, "set places": setErr, "list places": listErr} {
 		var invalid *event.ValidationError
 		if err == nil || errors.As(err, &invalid) || errors.Is(err, event.ErrTierNotFound) ||
 			errors.Is(err, event.ErrTicketSetupLocked) || strings.Contains(err.Error(), "other tiers") {
 			t.Errorf("%s: got %v, want a database error", name, err)
 		}
+	}
+}
+
+// setPlaces sets the standing tier's places in the section and fails the test on an error.
+func (tt ticketTree) setPlaces(t *testing.T, tier event.Tier, section event.Section, places int) event.PlacesChange {
+	t.Helper()
+	change, err := tt.tickets.SetPlaces(t.Context(), tier.ID, section.ID, &places)
+	if err != nil {
+		t.Fatalf("SetPlaces %d of %s in %s: %v", places, section.Name, tier.Name, err)
+	}
+	return change
+}
+
+// placesOf returns the tier's places by section name, through ListPlaces.
+func (tt ticketTree) placesOf(t *testing.T, tier event.Tier) map[string]int {
+	t.Helper()
+	list, err := tt.tickets.ListPlaces(t.Context(), tier.ID)
+	if err != nil {
+		t.Fatalf("ListPlaces of %s: %v", tier.Name, err)
+	}
+	got := map[string]int{}
+	for _, p := range list {
+		if p.Capacity != 500 {
+			t.Errorf("%s: capacity %d, want 500", p.SectionName, p.Capacity)
+		}
+		got[p.SectionName] = p.Places
+	}
+	return got
+}
+
+// Setting a number creates or deletes the difference; the same number again changes nothing.
+func TestTicketServiceSetPlaces_RaisesAndLowers(t *testing.T) {
+	tt := newTicketTree(t)
+	for _, step := range []struct {
+		places int
+		want   event.PlacesChange
+	}{
+		{300, event.PlacesChange{Places: 300, Created: 300}},
+		{300, event.PlacesChange{Places: 300}},
+		{250, event.PlacesChange{Places: 250, Deleted: 50}},
+		{400, event.PlacesChange{Places: 400, Created: 150}},
+	} {
+		if got := tt.setPlaces(t, tt.pit, tt.floor, step.places); got != step.want {
+			t.Errorf("set %d: got %+v, want %+v", step.places, got, step.want)
+		}
+	}
+	if got := tt.placesOf(t, tt.pit); !maps.Equal(got, map[string]int{"Floor": 400}) {
+		t.Errorf("ListPlaces: got %v, want Floor 400", got)
+	}
+	if got := tt.setPlaces(t, tt.pit, tt.floor, 0); got != (event.PlacesChange{Deleted: 400}) {
+		t.Errorf("set 0: got %+v, want 400 deleted", got)
+	}
+	if got := tt.placesOf(t, tt.pit); len(got) != 0 {
+		t.Errorf("ListPlaces after 0: got %v, want none", got)
+	}
+}
+
+// The event's tiers share a section's capacity.
+func TestTicketServiceSetPlaces_TiersShareTheCapacity(t *testing.T) {
+	tt := newTicketTree(t)
+	ga := tt.addTier(t, "General Admission", event.TierStanding)
+	tt.setPlaces(t, tt.pit, tt.floor, 300)
+	tt.setPlaces(t, ga, tt.floor, 200) // exactly full
+
+	ga201 := 201
+	_, err := tt.tickets.SetPlaces(t.Context(), ga.ID, tt.floor.ID, &ga201)
+	var over *event.OverCapacityError
+	if !errors.As(err, &over) || *over != (event.OverCapacityError{Section: "Floor", Capacity: 500, Taken: 300}) {
+		t.Fatalf("GA 201: got %v, want Floor 500 with 300 taken", err)
+	}
+	if want := "Floor holds 500: other tiers have 300 places in it, so this tier can have at most 200"; err.Error() != want {
+		t.Errorf("message: got %q, want %q", err.Error(), want)
+	}
+	// A huge number is over the capacity too, not an overflow.
+	huge := math.MaxInt
+	if _, err := tt.tickets.SetPlaces(t.Context(), ga.ID, tt.floor.ID, &huge); !errors.As(err, &over) {
+		t.Errorf("a huge number: got %v, want an OverCapacityError", err)
+	}
+	// Places one tier frees, another can take.
+	tt.setPlaces(t, tt.pit, tt.floor, 100)
+	tt.setPlaces(t, ga, tt.floor, 400)
+	if got := tt.placesOf(t, ga); !maps.Equal(got, map[string]int{"Floor": 400}) {
+		t.Errorf("GA: got %v, want Floor 400", got)
+	}
+}
+
+func TestTicketServiceSetPlaces_Refusals(t *testing.T) {
+	tt := newTicketTree(t)
+	// A standing section of another layout of the same hall, in the same database (each tree has
+	// its own database, so another tree's section would only be unknown here).
+	var otherFloor uuid.UUID
+	if err := tt.pool.QueryRow(t.Context(), `WITH l AS (INSERT INTO layouts (hall_id, name) VALUES ($1, 'Theatre') RETURNING id)
+		INSERT INTO sections (layout_id, name, kind, capacity, position) SELECT id, 'Floor', 'standing', 500, 1 FROM l
+		RETURNING id`, tt.layout.HallID).Scan(&otherFloor); err != nil {
+		t.Fatalf("insert another layout's section: %v", err)
+	}
+	set := func(tierID, sectionID uuid.UUID, places *int) error {
+		_, err := tt.tickets.SetPlaces(t.Context(), tierID, sectionID, places)
+		return err
+	}
+	list := func(tierID uuid.UUID) error {
+		_, err := tt.tickets.ListPlaces(t.Context(), tierID)
+		return err
+	}
+	ten, negative := 10, -1
+
+	for _, c := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"an unknown tier", set(uuid.New(), tt.floor.ID, &ten), event.ErrTierNotFound},
+		{"a seated tier", set(tt.stalls.ID, tt.floor.ID, &ten), event.ErrTierNotStanding},
+		{"an unknown section", set(tt.pit.ID, uuid.New(), &ten), event.ErrSectionNotFound},
+		{"a section of another layout", set(tt.pit.ID, otherFloor, &ten), event.ErrSectionNotFound},
+		{"a seated section", set(tt.pit.ID, tt.b101.ID, &ten), event.ErrSectionNotStanding},
+		{"list an unknown tier", list(uuid.New()), event.ErrTierNotFound},
+		{"list a seated tier", list(tt.stalls.ID), event.ErrTierNotStanding},
+	} {
+		if !errors.Is(c.err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, c.err, c.want)
+		}
+	}
+	for name, c := range map[string]struct {
+		places *int
+		msg    string
+	}{"no places": {nil, "is required"}, "negative places": {&negative, "must be 0 or more"}} {
+		var invalid *event.ValidationError
+		if err := set(tt.pit.ID, tt.floor.ID, c.places); !errors.As(err, &invalid) ||
+			!reflect.DeepEqual(invalid.Fields, []event.FieldError{{Field: "places", Message: c.msg}}) {
+			t.Errorf("%s: got %v, want places %q", name, err, c.msg)
+		}
+	}
+	if got := tt.placesOf(t, tt.pit); len(got) != 0 {
+		t.Errorf("places after refusals: got %v, want none", got)
+	}
+}
+
+// Raising needs an active layout, lowering doesn't; neither once the event is announced.
+func TestTicketServiceSetPlaces_LayoutAndAnnouncing(t *testing.T) {
+	tt := newTicketTree(t)
+	tt.setPlaces(t, tt.pit, tt.floor, 300)
+	if _, err := tt.layouts.Deactivate(t.Context(), tt.layout.ID, tt.layout.Version); err != nil {
+		t.Fatalf("Deactivate: %v", err)
+	}
+	more, fewer := 400, 200
+	if _, err := tt.tickets.SetPlaces(t.Context(), tt.pit.ID, tt.floor.ID, &more); !errors.Is(err, event.ErrLayoutNotActive) {
+		t.Errorf("raise in a draft layout: got %v, want ErrLayoutNotActive", err)
+	}
+	if got := tt.setPlaces(t, tt.pit, tt.floor, fewer); got != (event.PlacesChange{Places: 200, Deleted: 100}) {
+		t.Errorf("lower in a draft layout: got %+v, want 100 deleted", got)
+	}
+
+	setStatus(t, tt.eventTree, tt.event.ID, event.EventAnnounced)
+	if _, err := tt.tickets.SetPlaces(t.Context(), tt.pit.ID, tt.floor.ID, &fewer); !errors.Is(err, event.ErrTicketSetupLocked) {
+		t.Errorf("once announced: got %v, want ErrTicketSetupLocked", err)
+	}
+}
+
+// At most MaxTicketsPerRequest places are created or deleted in one request.
+func TestTicketServiceSetPlaces_AtMostMaxTicketsPerRequest(t *testing.T) {
+	tt := newTicketTree(t)
+	if _, err := tt.pool.Exec(t.Context(), `UPDATE sections SET capacity = 100000 WHERE id = $1`, tt.floor.ID); err != nil {
+		t.Fatalf("raise the Floor's capacity: %v", err)
+	}
+	tooMany := func(places int) {
+		t.Helper()
+		_, err := tt.tickets.SetPlaces(t.Context(), tt.pit.ID, tt.floor.ID, &places)
+		var e *event.TooManyPlacesError
+		if !errors.As(err, &e) || e.Places != event.MaxTicketsPerRequest+1 {
+			t.Errorf("set %d: got %v, want TooManyPlacesError for %d", places, err, event.MaxTicketsPerRequest+1)
+		}
+	}
+	tooMany(event.MaxTicketsPerRequest + 1)
+	tt.setPlaces(t, tt.pit, tt.floor, event.MaxTicketsPerRequest)
+	tt.setPlaces(t, tt.pit, tt.floor, event.MaxTicketsPerRequest+1)
+	tooMany(0)
+}
+
+// Two tiers ask for 300 of the Floor's 500 places at once. The event's lock makes one wait for
+// the other, which then counts the winner's places: never more than the capacity.
+func TestTicketServiceSetPlaces_ConcurrentTiersNeverOverfillASection(t *testing.T) {
+	tt := newTicketTree(t)
+	tiers := []event.Tier{tt.pit, tt.addTier(t, "General Admission", event.TierStanding)}
+	errs := make([]error, len(tiers))
+	var wg sync.WaitGroup
+	for i, tier := range tiers {
+		wg.Go(func() {
+			places := 300
+			_, errs[i] = tt.tickets.SetPlaces(t.Context(), tier.ID, tt.floor.ID, &places)
+		})
+	}
+	wg.Wait()
+
+	wins := 0
+	for i, err := range errs {
+		var over *event.OverCapacityError
+		switch {
+		case err == nil:
+			wins++
+		case errors.As(err, &over):
+		default:
+			t.Errorf("%s: got %v, want success or OverCapacityError", tiers[i].Name, err)
+		}
+	}
+	var total int
+	if err := tt.pool.QueryRow(t.Context(), `SELECT count(*) FROM tickets WHERE section_id = $1`, tt.floor.ID).Scan(&total); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if wins != 1 || total != 300 {
+		t.Errorf("got %d winners and %d places, want 1 and 300", wins, total)
+	}
+}
+
+// The section's capacity is read again once the layout is locked: a capacity lowered while the
+// request waited (the layout deactivated, changed and activated again) is the one checked.
+func TestTicketServiceSetPlaces_ChecksTheCapacityOfTheLockedLayout(t *testing.T) {
+	tt := newTicketTree(t)
+	change, err := tt.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer func() { _ = change.Rollback(t.Context()) }()
+	// Hold the hall, as a change of the venue tree does: SetPlaces waits for it in lockActiveLayout,
+	// after it has read the section once.
+	if _, err := change.Exec(t.Context(), `SELECT 1 FROM halls WHERE id = $1 FOR UPDATE`, tt.layout.HallID); err != nil {
+		t.Fatalf("lock hall: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		places := 300
+		_, err := tt.tickets.SetPlaces(t.Context(), tt.pit.ID, tt.floor.ID, &places)
+		done <- err
+	}()
+	waitForALockWait(t, tt.pool)
+	for _, sql := range []string{
+		`UPDATE layouts SET status = 'draft' WHERE id = $1`,
+		`UPDATE sections SET capacity = 100 WHERE layout_id = $1 AND kind = 'standing'`,
+		`UPDATE layouts SET status = 'active' WHERE id = $1`,
+	} {
+		if _, err := change.Exec(t.Context(), sql, tt.layout.ID); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	if err := change.Commit(t.Context()); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	var over *event.OverCapacityError
+	if err := <-done; !errors.As(err, &over) || over.Capacity != 100 {
+		t.Errorf("got %v, want an OverCapacityError for a capacity of 100", err)
 	}
 }

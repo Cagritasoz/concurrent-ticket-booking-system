@@ -11,7 +11,7 @@
 │   └── migrate/main.go              # migration command: up, down, version, force
 ├── internal/
 │   ├── config/                      # environment variables → typed Config + Validate()
-│   ├── event/                       # MODULE: venues, halls, layouts, sections, seats, events (drafts so far), series, tiers, ticket types, prices and seated tickets (standing tickets later in M1)
+│   ├── event/                       # MODULE: venues, halls, layouts, sections, seats, events (drafts so far), series, tiers, ticket types, prices, seated and standing tickets
 │   │   ├── venue.go                 # Venue (the module's own type), VenueStatus, the venue errors, row → Venue
 │   │   ├── errors.go                # ErrVersionMismatch, shared by every versioned object of the module
 │   │   ├── venue_input.go           # VenueInput, its validation, ValidationError / FieldError
@@ -39,8 +39,8 @@
 │   │   ├── ticket_type_service.go   # TicketTypeService (Get, Create, List an event's types, Update, Delete; every change locks the event FOR UPDATE before the type and needs it not announced)
 │   │   ├── tier_price.go            # TierPrice, MaxPriceAmount, TierPriceInput, the price errors (and ErrEventHasPrices), row → TierPrice
 │   │   ├── tier_price_service.go    # TierPriceService (Get, Create, List an event's price matrix, Update the amount, Delete; every change locks the event FOR UPDATE before the price and needs it not announced)
-│   │   ├── ticket.go                # SeatSelection, AddedSeats, MaxTicketsPerRequest, the ticket errors (ErrTierNotSeated, TooManyTicketsError, SeatsInOtherTiersError)
-│   │   ├── ticket_service.go        # TicketService (AddSeats: puts seats in a seated tier, one ticket per seat, in bulk, with the event locked FOR UPDATE and the layout FOR SHARE; RemoveSeats: deletes the selected seats' tickets of the tier)
+│   │   ├── ticket.go                # SeatSelection, AddedSeats, PlacesChange, TierPlaces, MaxTicketsPerRequest, the ticket errors (ErrTierNotSeated, ErrTierNotStanding, ErrSectionNotStanding, TooManyTicketsError, TooManyPlacesError, SeatsInOtherTiersError, OverCapacityError)
+│   │   ├── ticket_service.go        # TicketService (AddSeats: puts seats in a seated tier, one ticket per seat, in bulk, with the event locked FOR UPDATE and the layout FOR SHARE; RemoveSeats: deletes the selected seats' tickets of the tier; SetPlaces: sets a standing tier's places in a standing section within its capacity; ListPlaces)
 │   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql, seats.sql, events.sql, series.sql, tiers.sql, ticket_types.sql, tier_prices.sql, tickets.sql
 │   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go, seats.sql.go, events.sql.go, series.sql.go, tiers.sql.go, ticket_types.sql.go, tier_prices.sql.go, tickets.sql.go) + hand-written tests
 │   ├── platform/

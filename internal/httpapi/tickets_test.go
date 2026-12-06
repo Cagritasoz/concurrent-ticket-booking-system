@@ -3,6 +3,7 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"uuid"
@@ -194,7 +195,7 @@ func TestAddSeats_Refusals(t *testing.T) {
 	}
 }
 
-func TestAddSeats_LockedOnceAnnounced(t *testing.T) {
+func TestTickets_LockedOnceAnnounced(t *testing.T) {
 	router, pool, _ := newVenueRouter(t)
 	e := newSeatedEvent(t, router, pool)
 	if _, err := pool.Exec(t.Context(), `UPDATE events SET status = 'announced', submitted_at = now(),
@@ -206,20 +207,114 @@ func TestAddSeats_LockedOnceAnnounced(t *testing.T) {
 		checkProblem(t, post(t, router, path, "application/json", fmt.Sprintf(`{"section_ids": [%q]}`, e.block.ID)),
 			http.StatusConflict, problemJSON(409, locked, path))
 	}
+	places := strings.TrimSuffix(e.standingSeats, "/seats") + "/places/" + e.floor.ID.String()
+	checkProblem(t, put(t, router, places, `{"places": 1}`), http.StatusConflict, problemJSON(409, locked, places))
 }
 
-func TestAddSeats_DatabaseFailureIs500WithoutDetails(t *testing.T) {
+func TestTickets_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 	router, pool, logs := newVenueRouter(t)
 	e := newSeatedEvent(t, router, pool)
 	pool.Close() // every query now fails; Close may be called again by the cleanup
 
-	for _, path := range []string{e.stallsSeats, e.stallsSeats + "/remove"} {
-		checkProblem(t, post(t, router, path, "application/json", fmt.Sprintf(`{"section_ids": [%q]}`, e.block.ID)),
-			http.StatusInternalServerError, fmt.Sprintf(`{
-				"type": "about:blank", "title": "Internal Server Error", "status": 500, "instance": %q
-			}`, path))
+	pit := strings.TrimSuffix(e.standingSeats, "/seats")
+	block := fmt.Sprintf(`{"section_ids": [%q]}`, e.block.ID)
+	for _, tt := range []struct {
+		path string
+		rec  *httptest.ResponseRecorder
+	}{
+		{e.stallsSeats, post(t, router, e.stallsSeats, "application/json", block)},
+		{e.stallsSeats + "/remove", post(t, router, e.stallsSeats+"/remove", "application/json", block)},
+		{pit + "/places/" + e.floor.ID.String(), put(t, router, pit+"/places/"+e.floor.ID.String(), `{"places": 1}`)},
+		{pit + "/places", get(t, router, pit+"/places")},
+	} {
+		checkProblem(t, tt.rec, http.StatusInternalServerError, fmt.Sprintf(`{
+			"type": "about:blank", "title": "Internal Server Error", "status": 500, "instance": %q
+		}`, tt.path))
 	}
 	if !strings.Contains(logs.String(), "request failed") {
 		t.Errorf("the error isn't logged:\n%s", logs.String())
+	}
+}
+
+// put sends a PUT with a JSON body, as a client does.
+func put(t *testing.T, router http.Handler, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return sendIfMatch(t, router, http.MethodPut, path, "", "application/json", body)
+}
+
+func TestPlaces_SetAndList(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	e := newSeatedEvent(t, router, pool)
+	pit := strings.TrimSuffix(e.standingSeats, "/seats")
+	floor := pit + "/places/" + e.floor.ID.String()
+
+	for _, step := range []struct{ body, want string }{
+		{`{"places": 300}`, `{"places": 300, "created": 300, "deleted": 0}`},
+		{`{"places": 300}`, `{"places": 300, "created": 0, "deleted": 0}`},
+		{`{"places": 100}`, `{"places": 100, "created": 0, "deleted": 200}`},
+	} {
+		rec := put(t, router, floor, step.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT %s: got %d\n%s", step.body, rec.Code, rec.Body)
+		}
+		checkJSON(t, rec.Body.String(), fmt.Sprintf(`{"section_id": %q, %s`, e.floor.ID, strings.TrimPrefix(step.want, "{")))
+	}
+	checkJSON(t, get(t, router, pit+"/places").Body.String(), fmt.Sprintf(
+		`{"places": [{"section_id": %q, "section_name": "Floor", "capacity": 500, "places": 100}]}`, e.floor.ID))
+	if got := ticketTiers(t, pool, e.eventID); got["Pit"] != 100 || len(got) != 1 {
+		t.Errorf("tickets per tier: got %v, want Pit 100", got)
+	}
+}
+
+func TestPlaces_Refusals(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	e := newSeatedEvent(t, router, pool)
+	pit := strings.TrimSuffix(e.standingSeats, "/seats")
+	stalls := strings.TrimSuffix(e.stallsSeats, "/seats")
+	floor := pit + "/places/" + e.floor.ID.String()
+	ga := postTier(t, router, eventPath(e.eventID)+"/tiers", `{"name": "General Admission", "kind": "standing"}`)
+	put(t, router, ga+"/places/"+e.floor.ID.String(), `{"places": 300}`)
+	paths := map[string]string{
+		"seated tier":       stalls + "/places/" + e.floor.ID.String(),
+		"seated section":    pit + "/places/" + e.block.ID.String(),
+		"unknown section":   pit + "/places/" + uuid.New().String(),
+		"malformed section": pit + "/places/not-a-uuid",
+		"unknown tier":      tiersPath + "/" + uuid.New().String() + "/places/" + e.floor.ID.String(),
+		"malformed tier":    tiersPath + "/not-a-uuid/places/" + e.floor.ID.String(),
+	}
+
+	for _, tt := range []struct {
+		name, method, path, body string
+		status                   int
+		want                     string
+	}{
+		{"no places", http.MethodPut, floor, `{}`, 400, fieldProblems(floor, "places", "is required")},
+		{"negative places", http.MethodPut, floor, `{"places": -1}`, 400, fieldProblems(floor, "places", "must be 0 or more")},
+		{"an unknown field", http.MethodPut, floor, `{"seats": 1}`, 400, problemJSON(400, `unknown field "seats"`, floor)},
+		{"over the capacity", http.MethodPut, floor, `{"places": 201}`, 409, problemJSON(409,
+			"Floor holds 500: other tiers have 300 places in it, so this tier can have at most 200", floor)},
+		{"a seated tier", http.MethodPut, paths["seated tier"], `{"places": 1}`, 409,
+			problemJSON(409, "tier is seated: it is given seats, not places", paths["seated tier"])},
+		{"a seated section", http.MethodPut, paths["seated section"], `{"places": 1}`, 409,
+			problemJSON(409, "section is seated: it has seats, not places", paths["seated section"])},
+		{"an unknown section", http.MethodPut, paths["unknown section"], `{"places": 1}`, 404,
+			problemJSON(404, "section not found", paths["unknown section"])},
+		{"a malformed section", http.MethodPut, paths["malformed section"], `{"places": 1}`, 404,
+			problemJSON(404, "section not found", paths["malformed section"])},
+		{"an unknown tier", http.MethodPut, paths["unknown tier"], `{"places": 1}`, 404,
+			problemJSON(404, "tier not found", paths["unknown tier"])},
+		{"a malformed tier", http.MethodPut, paths["malformed tier"], `{"places": 1}`, 404,
+			problemJSON(404, "tier not found", paths["malformed tier"])},
+		{"list a seated tier", http.MethodGet, stalls + "/places", "", 409,
+			problemJSON(409, "tier is seated: it is given seats, not places", stalls+"/places")},
+		{"list an unknown tier", http.MethodGet, tiersPath + "/" + e.eventID + "/places", "", 404,
+			problemJSON(404, "tier not found", tiersPath+"/"+e.eventID+"/places")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checkProblem(t, sendIfMatch(t, router, tt.method, tt.path, "", "application/json", tt.body), tt.status, tt.want)
+		})
+	}
+	if got := ticketTiers(t, pool, e.eventID); got["General Admission"] != 300 || len(got) != 1 {
+		t.Errorf("tickets after refusals: got %v, want General Admission 300", got)
 	}
 }

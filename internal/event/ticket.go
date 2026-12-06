@@ -75,3 +75,54 @@ func idsProblem(what string, ids []uuid.UUID) string {
 	}
 	return msg
 }
+
+// Standing tickets: a standing tier is given places in standing sections, one ticket per place.
+
+var (
+	// ErrTierNotStanding: places were sent to a seated tier, which is given seats. httpapi turns
+	// it into 409 Conflict.
+	ErrTierNotStanding = errors.New("tier is not standing")
+	// ErrSectionNotStanding: places were asked of a seated section, which has seats instead.
+	// httpapi turns it into 409 Conflict.
+	ErrSectionNotStanding = errors.New("section is not standing")
+)
+
+// PlacesChange is what setting a tier's places in a section did: the number it has now, and how
+// many tickets that created or deleted.
+type PlacesChange struct {
+	Places  int
+	Created int
+	Deleted int
+}
+
+// TierPlaces is how many places a standing tier has in one standing section, with the section's
+// capacity, which all the event's tiers share.
+type TierPlaces struct {
+	SectionID   uuid.UUID
+	SectionName string
+	Capacity    int
+	Places      int
+}
+
+// TooManyPlacesError: the request would create or delete more than MaxTicketsPerRequest places at
+// once. httpapi turns it into 400 Bad Request.
+type TooManyPlacesError struct {
+	Places int // how many it would create or delete
+}
+
+func (e *TooManyPlacesError) Error() string {
+	return fmt.Sprintf("%d places in one request; at most %d", e.Places, MaxTicketsPerRequest)
+}
+
+// OverCapacityError: the places of all the event's tiers in the section would be more than it
+// holds. Nothing was changed. httpapi turns it into 409 Conflict.
+type OverCapacityError struct {
+	Section  string // its name
+	Capacity int
+	Taken    int // the places other tiers of the event have in it
+}
+
+func (e *OverCapacityError) Error() string {
+	return fmt.Sprintf("%s holds %d: other tiers have %d places in it, so this tier can have at most %d",
+		e.Section, e.Capacity, e.Taken, max(e.Capacity-e.Taken, 0))
+}

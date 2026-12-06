@@ -13,12 +13,13 @@ import (
 	"github.com/Cagritasoz/concurrent-ticket-booking-system/internal/platform/postgres"
 )
 
-// TicketService gives tiers what they sell: it creates, moves and removes an event's tickets in
-// bulk. It is safe for concurrent use; one instance serves every request.
+// TicketService gives tiers what they sell: seats to seated tiers and places in standing sections
+// to standing tiers, creating, moving and removing an event's tickets in bulk. It is safe for
+// concurrent use; one instance serves every request.
 //
 // Every change locks the event first (FOR UPDATE, through lockTicketSetup), like the tier, ticket
-// type and price changes, so two admins can't give out the same seats at once, and the event
-// can't be announced in the middle.
+// type and price changes, so two admins can't give out the same seats, or a section's last
+// places, at once, and the event can't be announced in the middle.
 type TicketService struct {
 	pool    *pgxpool.Pool
 	queries *eventdb.Queries
@@ -51,7 +52,7 @@ func (s *TicketService) AddSeats(ctx context.Context, tierID uuid.UUID, sel Seat
 		q := s.queries.WithTx(tx)
 
 		// 1-2. The seated tier, and its event locked.
-		ev, err := lockSeatedTier(ctx, q, tierID)
+		ev, err := lockTier(ctx, q, tierID, TierSeated)
 		if err != nil {
 			return err
 		}
@@ -116,7 +117,7 @@ func (s *TicketService) RemoveSeats(ctx context.Context, tierID uuid.UUID, sel S
 	var removed int64
 	err = postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		ev, err := lockSeatedTier(ctx, q, tierID)
+		ev, err := lockTier(ctx, q, tierID, TierSeated)
 		if err != nil {
 			return err
 		}
@@ -153,12 +154,13 @@ func (sel SeatSelection) normalized() (SeatSelection, error) {
 	return sel, nil
 }
 
-// lockSeatedTier finds the seated tier and locks its event (FOR UPDATE, through lockTicketSetup),
-// returning the event: from then until the commit, nobody else changes the event's tickets, tiers
-// or status. It fails with ErrTierNotFound, ErrTierNotSeated or ErrTicketSetupLocked.
-func lockSeatedTier(ctx context.Context, q *eventdb.Queries, tierID uuid.UUID) (eventdb.Event, error) {
-	// 1. The tier, read without a lock to learn its event and kind, which never change. A
-	// standing tier is refused here, without waiting for the event's lock.
+// lockTier finds the tier, which must be of the kind, and locks its event (FOR UPDATE, through
+// lockTicketSetup), returning the event: from then until the commit, nobody else changes the
+// event's tickets, tiers or status. It fails with ErrTierNotFound, ErrTierNotSeated or
+// ErrTierNotStanding (the tier is of the other kind), or ErrTicketSetupLocked.
+func lockTier(ctx context.Context, q *eventdb.Queries, tierID uuid.UUID, kind TierKind) (eventdb.Event, error) {
+	// 1. The tier, read without a lock to learn its event and kind, which never change. A tier of
+	// the other kind is refused here, without waiting for the event's lock.
 	tier, err := q.GetTier(ctx, tierID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return eventdb.Event{}, ErrTierNotFound
@@ -166,8 +168,11 @@ func lockSeatedTier(ctx context.Context, q *eventdb.Queries, tierID uuid.UUID) (
 	if err != nil {
 		return eventdb.Event{}, fmt.Errorf("get tier %s: %w", tierID, err)
 	}
-	if TierKind(tier.Kind) != TierSeated {
-		return eventdb.Event{}, ErrTierNotSeated
+	if TierKind(tier.Kind) != kind {
+		if kind == TierSeated {
+			return eventdb.Event{}, ErrTierNotSeated
+		}
+		return eventdb.Event{}, ErrTierNotStanding
 	}
 
 	// 2. Lock the event.
@@ -244,4 +249,138 @@ func checkNoOtherTiers(ctx context.Context, q *eventdb.Queries, eventID, tierID 
 		conflict.Seats = append(conflict.Seats, fmt.Sprintf("%s %s-%s (%s)", r.SectionName, r.RowLabel, r.SeatLabel, r.TierName))
 	}
 	return conflict
+}
+
+// SetPlaces sets how many places of the standing section the standing tier has: it creates
+// tickets for the places added, or deletes them for the places taken away, and returns the new
+// number with what that created or deleted. Setting the number the tier already has changes
+// nothing, and 0 takes all its places in the section away. The places of all the event's tiers
+// in the section must fit its capacity.
+//
+// Raising the number needs the layout active (a draft's capacities may still change); lowering
+// it doesn't, as for removing seats.
+//
+// It fails, changing nothing, with ErrTierNotFound, ErrTierNotStanding, ErrTicketSetupLocked,
+// ErrSectionNotFound (unknown, or not of the event's layout), ErrSectionNotStanding,
+// ErrLayoutNotActive or ErrLayoutArchived (or ErrHallArchived / ErrVenueArchived above it), a
+// *ValidationError (places missing or negative), a *TooManyPlacesError or an *OverCapacityError.
+func (s *TicketService) SetPlaces(ctx context.Context, tierID, sectionID uuid.UUID, places *int) (PlacesChange, error) {
+	switch {
+	case places == nil:
+		return PlacesChange{}, &ValidationError{Fields: []FieldError{{Field: "places", Message: "is required"}}}
+	case *places < 0:
+		return PlacesChange{}, &ValidationError{Fields: []FieldError{{Field: "places", Message: "must be 0 or more"}}}
+	}
+	want := *places
+
+	change := PlacesChange{Places: want}
+	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+
+		// 1-2. The standing tier, and its event locked: no tier's places change until the commit.
+		ev, err := lockTier(ctx, q, tierID, TierStanding)
+		if err != nil {
+			return err
+		}
+
+		// 3. A standing section of the event's layout. Its layout and kind never change.
+		section, err := q.GetSection(ctx, sectionID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && section.LayoutID != ev.LayoutID {
+			return ErrSectionNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("get section %s: %w", sectionID, err)
+		}
+		if SectionKind(section.Kind) != SectionStanding {
+			return ErrSectionNotStanding
+		}
+
+		// 4. What the tier has there now.
+		has, err := q.CountTierPlaces(ctx, eventdb.CountTierPlacesParams{SectionID: sectionID, TierID: tierID})
+		if err != nil {
+			return fmt.Errorf("count the tier's places: %w", err)
+		}
+		current := int(has)
+
+		switch {
+		case want > current:
+			// 5. Raising: the layout active and locked FOR SHARE, so the section's capacity can't
+			// change until the commit. It is read again under that lock: the read above may be
+			// older than a change committed before the layout was activated.
+			if _, err := lockActiveLayout(ctx, q, ev.LayoutID); err != nil {
+				return err
+			}
+			section, err = q.GetSection(ctx, sectionID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrSectionNotFound
+			}
+			if err != nil {
+				return fmt.Errorf("get section %s: %w", sectionID, err)
+			}
+			all, err := q.CountSectionPlaces(ctx, eventdb.CountSectionPlacesParams{SectionID: sectionID, EventID: ev.ID})
+			if err != nil {
+				return fmt.Errorf("count the section's places: %w", err)
+			}
+			taken := int(all) - current // by the other tiers
+			// want > capacity-taken rather than taken+want > capacity: a huge want can't overflow.
+			if capacity := int(*section.Capacity); want > capacity-taken {
+				return &OverCapacityError{Section: section.Name, Capacity: capacity, Taken: taken}
+			}
+			if want-current > MaxTicketsPerRequest {
+				return &TooManyPlacesError{Places: want - current}
+			}
+			created, err := q.CreateStandingTickets(ctx, eventdb.CreateStandingTicketsParams{
+				EventID: ev.ID, TierID: tierID, SectionID: sectionID, Places: int32(want - current),
+			})
+			if err != nil {
+				return fmt.Errorf("create places in tier %s: %w", tierID, err)
+			}
+			change.Created = int(created)
+
+		case want < current:
+			// 5. Lowering: the newest places go.
+			if current-want > MaxTicketsPerRequest {
+				return &TooManyPlacesError{Places: current - want}
+			}
+			deleted, err := q.DeleteStandingTickets(ctx, eventdb.DeleteStandingTicketsParams{
+				SectionID: sectionID, TierID: tierID, Places: int32(current - want),
+			})
+			if err != nil {
+				return fmt.Errorf("delete places of tier %s: %w", tierID, err)
+			}
+			change.Deleted = int(deleted)
+		}
+		return nil
+	})
+	if err != nil {
+		return PlacesChange{}, err
+	}
+	return change, nil
+}
+
+// ListPlaces returns the standing tier's places, by section in the layout's order, with each
+// section's capacity; an empty slice when it has none. It fails with ErrTierNotFound or
+// ErrTierNotStanding.
+func (s *TicketService) ListPlaces(ctx context.Context, tierID uuid.UUID) ([]TierPlaces, error) {
+	tier, err := s.queries.GetTier(ctx, tierID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrTierNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get tier %s: %w", tierID, err)
+	}
+	if TierKind(tier.Kind) != TierStanding {
+		return nil, ErrTierNotStanding
+	}
+	// Two reads without a transaction: a tier deleted between them gives an empty list, which
+	// was the truth a moment before. A read needs no lock.
+	rows, err := s.queries.ListTierPlaces(ctx, tierID)
+	if err != nil {
+		return nil, fmt.Errorf("list places of tier %s: %w", tierID, err)
+	}
+	places := make([]TierPlaces, len(rows))
+	for i, r := range rows {
+		places[i] = TierPlaces{SectionID: r.SectionID, SectionName: r.SectionName, Capacity: int(r.Capacity), Places: int(r.Places)}
+	}
+	return places, nil
 }

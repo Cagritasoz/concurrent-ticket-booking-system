@@ -30,6 +30,8 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		emptySections *event.EmptySeatedSectionsError
 		tooMany       *event.TooManyTicketsError
 		inOtherTiers  *event.SeatsInOtherTiersError
+		tooManyPlaces *event.TooManyPlacesError
+		overCapacity  *event.OverCapacityError
 	)
 	switch {
 	case errors.As(err, &invalid): // errors.As also fills invalid, so its Fields can be sent
@@ -108,6 +110,15 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 			"the request names %d seats: at most %d in one request", tooMany.Seats, event.MaxTicketsPerRequest))
 	case errors.As(err, &inOtherTiers):
 		writeProblem(c, http.StatusConflict, inOtherTiers.Error()+`: send "move": true to move them to this tier`)
+	case errors.Is(err, event.ErrTierNotStanding):
+		writeProblem(c, http.StatusConflict, "tier is seated: it is given seats, not places")
+	case errors.Is(err, event.ErrSectionNotStanding):
+		writeProblem(c, http.StatusConflict, "section is seated: it has seats, not places")
+	case errors.As(err, &tooManyPlaces):
+		writeProblem(c, http.StatusBadRequest, fmt.Sprintf(
+			"the request changes %d places: at most %d in one request", tooManyPlaces.Places, event.MaxTicketsPerRequest))
+	case errors.As(err, &overCapacity):
+		writeProblem(c, http.StatusConflict, overCapacity.Error())
 	case errors.Is(err, event.ErrTicketSetupLocked):
 		writeProblem(c, http.StatusConflict, "event has been announced: its tiers, ticket types, prices and tickets can't change")
 	default: // Handle unexpected errors.

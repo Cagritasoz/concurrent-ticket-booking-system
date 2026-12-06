@@ -99,3 +99,53 @@ WHERE tier_id = @tier_id;
 -- index of tickets starts with event_id.
 DELETE FROM tickets
 WHERE tier_id IN (SELECT tt.id FROM ticket_tiers tt WHERE tt.event_id = @event_id);
+
+-- Standing tickets: a standing tier is given a number of places in a standing section, one
+-- ticket per place, with no seat. Setting the number creates or deletes the difference.
+
+-- name: CountTierPlaces :one
+-- CountTierPlaces counts the tier's tickets in the section: how many places of it the tier has.
+-- tickets_section_id_event_id_idx finds the section's tickets.
+SELECT count(*) FROM tickets
+WHERE section_id = @section_id AND tier_id = @tier_id;
+
+-- name: CountSectionPlaces :one
+-- CountSectionPlaces counts the section's tickets in the event, of every tier: what its capacity
+-- has to hold. Run it with the event locked, so no tier changes its places until the commit.
+SELECT count(*) FROM tickets
+WHERE section_id = @section_id AND event_id = @event_id;
+
+-- name: CreateStandingTickets :execrows
+-- CreateStandingTickets gives the standing tier places more places in the standing section: one
+-- available ticket each, in one INSERT ... SELECT from generate_series, and returns how many it
+-- created. A tier or section that isn't standing, or a tier of another event, breaks
+-- tickets_tier_id_fkey or tickets_section_id_fkey. That the section is in the event's layout and
+-- that its tickets fit its capacity are the service's checks.
+INSERT INTO tickets (event_id, tier_id, kind, section_id)
+SELECT @event_id::uuid, @tier_id::uuid, 'standing', @section_id::uuid
+FROM generate_series(1, sqlc.arg(places)::integer);
+
+-- name: DeleteStandingTickets :execrows
+-- DeleteStandingTickets takes places away from the tier in the section: it deletes up to places
+-- of its available tickets there, the newest first, and returns how many. Before the event is
+-- announced every ticket is available; after it, taking places off sale kills them instead (M1
+-- step 11).
+DELETE FROM tickets
+WHERE id IN (
+    SELECT t.id FROM tickets t
+    WHERE t.section_id = @section_id AND t.tier_id = @tier_id AND t.status = 'available'
+    ORDER BY t.created_at DESC, t.id
+    LIMIT sqlc.arg(places)::integer
+);
+
+-- name: ListTierPlaces :many
+-- ListTierPlaces returns, for each section where the tier has places, the section, its capacity
+-- and how many places the tier has, in the layout's order. A tier without places gives an empty
+-- slice. tickets_tier_id_status_idx finds the tier's tickets.
+SELECT sec.id AS section_id, sec.name AS section_name, sec.capacity::integer AS capacity,
+       count(*) AS places
+FROM tickets t
+JOIN sections sec ON sec.id = t.section_id
+WHERE t.tier_id = @tier_id
+GROUP BY sec.id
+ORDER BY sec.position, sec.name;

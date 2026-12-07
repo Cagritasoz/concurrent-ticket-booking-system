@@ -183,6 +183,11 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/passes/{id}` | `200` with the pass and its `ETag`, or `404` | **Read a pass**, of any status. |
 | PATCH | `/api/v1/admin/passes/{id}` | `200` with the changed pass and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a draft pass** (JSON Merge Patch). Needs `If-Match`. |
 | DELETE | `/api/v1/admin/passes/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a draft pass** with its prices and covered events. Needs `If-Match`. |
+| POST | `/api/v1/admin/passes/{id}/prices` | `201` with the price option, its `ETag` and a `Location` header (`/api/v1/admin/pass-prices/{price id}`), or `400` / `404` / `409` / `413` / `415` | **Add a price option** to a draft pass. |
+| GET | `/api/v1/admin/passes/{id}/prices` | `200` with `{"prices": [...]}`, or `404` (no such pass) | **List a pass's price options** in creation order, all at once. |
+| GET | `/api/v1/admin/pass-prices/{id}` | `200` with the option and its `ETag`, or `404` | **Read a price option.** |
+| PATCH | `/api/v1/admin/pass-prices/{id}` | `200` with the changed option and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a price option** (JSON Merge Patch) of a draft pass. Needs `If-Match`. |
+| DELETE | `/api/v1/admin/pass-prices/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a price option** of a draft pass. Needs `If-Match`. |
 
 ### Admin API
 
@@ -705,6 +710,27 @@ oversell each other. `POST /series/{id}/passes` creates a draft:
 - **Deleting a pass deletes its price options and covered events.** A series with passes can't be
   deleted (409, see "Series").
 
+**A pass's prices** (M1 step 9b) are its own price options: who it is for and what it costs. A
+pass doesn't use the events' ticket types, which belong to one event (Friday's "Adult" and
+Saturday's "Adult" are two rows). `POST /passes/{id}/prices` adds one:
+
+```json
+{"name": "Adult", "description": "Over 18.", "amount": 130000, "visibility": "public"}
+```
+
+- **`name`** is required (at most 100 characters) and unique in the pass, ignoring case (409);
+  **`description`** is optional (at most 2,000), e.g. who qualifies.
+- **`amount`** is in minor units of the pass's currency, with the rules of a tier price: required
+  (left out or `null` is a 400, never a free pass), from 0 to 99,999,999. It is set by the
+  organizer, never computed from the events' prices, so a pass can be a deal.
+- **`visibility`** is `public` (the default) or `admin`, like ticket types: a free invitation or a
+  staff pass is `admin`, never shown to customers.
+- **`GET /passes/{id}/prices`** lists the options in creation order, admin-only ones too, all at
+  once: `{"prices": [...]}`. An option is changed and deleted at `/pass-prices/{id}`.
+- **Options change while the pass is a draft** (409 once it is announced or cancelled). Each change
+  locks the pass first and then the option, like a tier price with its event, so the pass can't be
+  announced before the change commits; announcing will need at least one option (M1 step 10).
+
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
 yet (the hall reservation's end when there is one, else the show's); drafts never count.
@@ -746,7 +772,8 @@ application/problem+json`:
 | `404` | no tier has the id, or the id isn't a UUID (also for `POST /tiers/{id}/prices`) | "tier not found" |
 | `404` | no ticket type has the id, or the id isn't a UUID | "ticket type not found" |
 | `404` | the ticket type has no price in the tier, or either id isn't a UUID | "price not found" |
-| `404` | no pass has the id, or the id isn't a UUID | "pass not found" |
+| `404` | no pass has the id, or the id isn't a UUID (also for `/passes/{id}/prices`) | "pass not found" |
+| `404` | no price option of a pass has the id, or the id isn't a UUID | "pass price not found" |
 | `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
 | `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
 | `409` | creating, renaming or restoring a hall onto a name another active hall of the venue has (ignoring case) | "another hall of this venue already has this name" |
@@ -768,6 +795,8 @@ application/problem+json`:
 | `409` | creating or renaming a pass onto a name another pass of the series has (ignoring case) | "another pass of this series already has this name" |
 | `409` | changing a pass that isn't a draft | "pass is not a draft: once announced it changes through its lifecycle" |
 | `409` | deleting an announced or cancelled pass | "pass is announced: cancel it instead" |
+| `409` | creating or renaming a pass's price option onto a name another option of the pass has (ignoring case) | "another price of this pass already has this name" |
+| `409` | creating, changing or deleting a price option of an announced or cancelled pass | "pass has been announced: its prices and events can't change" |
 | `409` | creating or renaming a ticket type onto a name another type of the event has (ignoring case) | "another ticket type of this event already has this name" |
 | `409` | pricing a ticket type in a tier that already has a price for it | "this ticket type already has a price in this tier: change it instead" |
 | `409` | changing the currency of an event with prices | "event has prices: its currency can't change" |
@@ -796,7 +825,7 @@ application/problem+json`:
 
 The checks run in this order: the id (404), then `If-Match` (428 / 400), then the body (415, 413,
 400), then the service (404, 412, 409, 400; for a hall, a layout or a section, an archived
-parent's 409, for a section an active layout's, and for a tier, ticket type or price an announced event's, comes before the 412). A missing `location.latitude` or
+parent's 409, for a section an active layout's, for a tier, ticket type or price an announced event's, and for a pass's price option an announced pass's, comes before the 412). A missing `location.latitude` or
 `location.longitude` is checked in the handler, before the service, so it is reported on its
 own, before the other field problems. The `/healthz` and `/readyz` bodies, Gin's
 `404 page not found` for unknown routes and the recovery middleware's 500 don't use this format yet.

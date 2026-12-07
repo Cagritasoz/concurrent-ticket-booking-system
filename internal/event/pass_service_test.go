@@ -9,13 +9,17 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/Cagritasoz/concurrent-ticket-booking-system/internal/event"
 )
 
 // passTree is a series and the services to work on its passes. Passes need nothing of the venue
 // tree.
 type passTree struct {
+	pool   *pgxpool.Pool
 	passes *event.PassService
+	prices *event.PassPriceService
 	series event.Series
 	setSQL func(t *testing.T, sql string, args ...any) // runs plain SQL on the tree's database
 }
@@ -24,7 +28,9 @@ func newPassTree(t *testing.T) passTree {
 	t.Helper()
 	pool := newPool(t)
 	return passTree{
+		pool:   pool,
 		passes: event.NewPassService(pool),
+		prices: event.NewPassPriceService(pool),
 		series: addSeries(t, event.NewSeriesService(pool), "Festival 2027"),
 		setSQL: func(t *testing.T, sql string, args ...any) {
 			t.Helper()

@@ -134,7 +134,7 @@ Every tier says who sells its tickets, in **`ticket_tiers.sold_via`**:
 | `sold_via` | Sold | Prices | Can be a pass's tier |
 |---|---|---|---|
 | `single` (default) | On its own only | Its `tier_prices` | No |
-| `pass_only` | Only through passes: a **quota** that single tickets can't take, what most festivals do | None of its own; the pass's price applies | Yes |
+| `pass_only` | Only through passes: a **quota** that single tickets can't take, what most festivals do | None of its own; the pass's price applies (the service refuses a price on it, and making a priced tier `pass_only`) | Yes |
 | `shared` | Both: a **pool** that single tickets and passes compete for. Simple, but day tickets can sell out the pass | Its `tier_prices` for single tickets | Yes |
 
 The database keeps this straight: a `single` tier can't be put in `pass_events`, and a tier a pass

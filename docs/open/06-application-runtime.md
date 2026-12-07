@@ -519,14 +519,21 @@ section: what it sells is its tickets (below), each in a section, so a tier can 
 several sections and a section can be split between tiers.
 
 ```json
-{"name": "VIP", "description": null, "kind": "seated", "per_customer_limit": 4, "sold_as": "seat"}
+{"name": "VIP", "description": null, "kind": "seated", "per_customer_limit": 4, "sold_as": "seat", "sold_via": "single"}
 ```
 
 - **`kind`** (`seated` or `standing`) is fixed at creation: in PATCH it is an unknown field.
 - **`sold_as`** is `seat` (the default) or `section` (boxes and tables, sold whole: see "Tiers sold
   as whole sections" below). It changes only while the tier has no tickets (409). In PATCH, `null`
   is refused rather than meaning the default.
-- **`sold_via` isn't in the API** until passes exist: every tier sells single tickets.
+- **`sold_via`** says who sells the tier's tickets: `single` (the default: single tickets, at the
+  tier's prices), `pass_only` (only through passes: a pass's quota, which single tickets can't take)
+  or `shared` (both, from one pool). Passes are built in M1 step 9b. A `pass_only` tier has **no
+  prices of its own**, since the pass's price applies: a tier with prices can't become `pass_only`
+  (409; delete them first, or use `shared`), and a `pass_only` tier can't be priced (409). A tier a
+  pass uses can't go back to `single` (409); switching between `pass_only` and `shared` is fine. A
+  tier sold as whole sections must be `single` (400): a pass takes one ticket per event, which would
+  split a table. In PATCH, `null` is refused rather than meaning the default.
 - **Names** (up to 100 characters) are unique in the event, ignoring case.
 - **Tiers change until the event is announced** (draft, submitted or confirmed); from then on, and
   once cancelled, a change is a 409, before the version is checked. Each change locks the event and
@@ -561,6 +568,8 @@ without a price in a tier isn't sold there.
   price.
 - **`ticket_type_id`** must be a type of the tier's event; another event's, or none, is a 400 on the
   field, like an unknown `layout_id`. A pair that already has a price is a 409.
+- **A `pass_only` tier has no prices** (409): the pass's price applies. Its `sold_via` is read again
+  once the event is locked, so a tier switched to `pass_only` while the request waited is refused.
 - **`GET /events/{id}/prices`** lists the whole matrix row by row: by tier, then by ticket type, each
   in creation order.
 - **An event with prices keeps its currency** (409 on `PATCH /events/{id}`): the amounts are in it.
@@ -719,6 +728,9 @@ application/problem+json`:
 | `409` | deleting a series with events, or with passes | "series has events: only an empty series can be deleted" / "series has passes: only an empty series can be deleted" |
 | `409` | creating or renaming a tier onto a name another tier of the event has (ignoring case) | "another tier of this event already has this name" |
 | `409` | changing `sold_as` of a tier with tickets | "tier has tickets: sold_as can't change" |
+| `409` | making a tier with prices `pass_only` | "tier has prices: delete them before selling it only through passes" |
+| `409` | making a tier a pass uses `single` | "a pass uses the tier: it can't go back to single" |
+| `409` | pricing a `pass_only` tier | "tier is sold only through passes: the pass's price applies, it has none of its own" |
 | `409` | creating or renaming a ticket type onto a name another type of the event has (ignoring case) | "another ticket type of this event already has this name" |
 | `409` | pricing a ticket type in a tier that already has a price for it | "this ticket type already has a price in this tier: change it instead" |
 | `409` | changing the currency of an event with prices | "event has prices: its currency can't change" |

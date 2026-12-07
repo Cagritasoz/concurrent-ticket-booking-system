@@ -98,6 +98,12 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "another tier of this event already has this name")
 	case errors.Is(err, event.ErrTierHasTickets):
 		writeProblem(c, http.StatusConflict, "tier has tickets: sold_as can't change")
+	case errors.Is(err, event.ErrTierHasPrices):
+		writeProblem(c, http.StatusConflict, "tier has prices: delete them before selling it only through passes")
+	case errors.Is(err, event.ErrTierUsedByPass):
+		writeProblem(c, http.StatusConflict, "a pass uses the tier: it can't go back to single")
+	case errors.Is(err, event.ErrTierPassOnly):
+		writeProblem(c, http.StatusConflict, "tier is sold only through passes: the pass's price applies, it has none of its own")
 	case errors.Is(err, event.ErrTicketTypeNameTaken):
 		writeProblem(c, http.StatusConflict, "another ticket type of this event already has this name")
 	case errors.Is(err, event.ErrTierPriceExists):

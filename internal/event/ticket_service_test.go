@@ -67,7 +67,7 @@ func newTicketTree(t *testing.T) ticketTree {
 
 func (tt ticketTree) addTier(t *testing.T, name string, kind event.TierKind) event.Tier {
 	t.Helper()
-	tier, err := tt.tiers.Create(t.Context(), tt.event.ID, event.TierInput{Name: name, Kind: kind, SoldAs: event.SoldAsSeat})
+	tier, err := tt.tiers.Create(t.Context(), tt.event.ID, event.TierInput{Name: name, Kind: kind, SoldAs: event.SoldAsSeat, SoldVia: event.SoldViaSingle})
 	if err != nil {
 		t.Fatalf("Create tier %q: %v", name, err)
 	}
@@ -741,7 +741,7 @@ func TestTicketServiceSetPlaces_ChecksTheCapacityOfTheLockedLayout(t *testing.T)
 // addWholeSectionTier creates a tier sold as whole sections (boxes, tables).
 func (tt ticketTree) addWholeSectionTier(t *testing.T, name string, kind event.TierKind) event.Tier {
 	t.Helper()
-	tier, err := tt.tiers.Create(t.Context(), tt.event.ID, event.TierInput{Name: name, Kind: kind, SoldAs: event.SoldAsSection})
+	tier, err := tt.tiers.Create(t.Context(), tt.event.ID, event.TierInput{Name: name, Kind: kind, SoldAs: event.SoldAsSection, SoldVia: event.SoldViaSingle})
 	if err != nil {
 		t.Fatalf("Create tier %q: %v", name, err)
 	}
@@ -823,7 +823,7 @@ func TestTicketServiceWholeSections_NeverSplit(t *testing.T) {
 func TestTicketServiceWholeSections_PerEvent(t *testing.T) {
 	tt := newTicketTree(t)
 	other := addEvent(t, tt.eventTree, show(tt.layout.ID, "Duman, second night", 15))
-	seats, err := tt.tiers.Create(t.Context(), other.ID, event.TierInput{Name: "Stalls", Kind: event.TierSeated, SoldAs: event.SoldAsSeat})
+	seats, err := tt.tiers.Create(t.Context(), other.ID, event.TierInput{Name: "Stalls", Kind: event.TierSeated, SoldAs: event.SoldAsSeat, SoldVia: event.SoldViaSingle})
 	if err != nil {
 		t.Fatalf("Create tier: %v", err)
 	}
@@ -873,7 +873,7 @@ func TestTicketServiceWholeSections_SoldAsChangedMeanwhile(t *testing.T) {
 	if _, err := q.GetEventForUpdate(t.Context(), tt.event.ID); err != nil { // as TierService.Update does
 		t.Fatalf("lock event: %v", err)
 	}
-	if _, err := q.UpdateTier(t.Context(), eventdb.UpdateTierParams{ID: tt.vip.ID, Version: 1, Name: "VIP", SoldAs: "section"}); err != nil {
+	if _, err := q.UpdateTier(t.Context(), eventdb.UpdateTierParams{ID: tt.vip.ID, Version: 1, Name: "VIP", SoldAs: "section", SoldVia: "single"}); err != nil {
 		t.Fatalf("update VIP: %v", err)
 	}
 
@@ -992,7 +992,7 @@ func TestTicketService_AnEventWithTicketsKeepsItsLayout(t *testing.T) {
 	// Without its own tickets it moves; another event's tickets in the layout don't count.
 	tt.setPlaces(t, tt.pit, tt.floor, 0)
 	other := addEvent(t, tt.eventTree, show(tt.layout.ID, "Duman, second night", 15))
-	ga, err := tt.tiers.Create(t.Context(), other.ID, event.TierInput{Name: "GA", Kind: event.TierStanding, SoldAs: event.SoldAsSeat})
+	ga, err := tt.tiers.Create(t.Context(), other.ID, event.TierInput{Name: "GA", Kind: event.TierStanding, SoldAs: event.SoldAsSeat, SoldVia: event.SoldViaSingle})
 	if err != nil {
 		t.Fatalf("Create tier: %v", err)
 	}

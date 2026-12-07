@@ -43,27 +43,27 @@ func TestTiers_CreateGetListPatchAndDelete(t *testing.T) {
 	body := decodeMap(t, rec)
 	checkJSON(t, rec.Body.String(), fmt.Sprintf(`{"id": "%s", "event_id": "%s", "name": "Boxes",
 		"description": "With a drink.", "kind": "seated", "per_customer_limit": 2, "sold_as": "section",
-		"version": 1, "created_at": "%s", "updated_at": "%s"}`, body["id"], eventID, body["created_at"], body["created_at"]))
+		"sold_via": "single", "version": 1, "created_at": "%s", "updated_at": "%s"}`, body["id"], eventID, body["created_at"], body["created_at"]))
 	checkETag(t, rec, `"1"`)
 	path := fmt.Sprintf("%s/%s", tiersPath, body["id"])
 	if got := rec.Header().Get("Location"); got != path {
 		t.Errorf("Location: got %s, want %s", got, path)
 	}
-	// sold_as is optional; tiers are listed in creation order.
+	// sold_as and sold_via are optional; tiers are listed in creation order.
 	floor := postTier(t, router, tiersURL, `{"name": "A floor", "kind": "standing"}`)
-	if got := decodeMap(t, get(t, router, floor))["sold_as"]; got != "seat" {
-		t.Errorf("sold_as left out: got %v, want seat", got)
+	if got := decodeMap(t, get(t, router, floor)); got["sold_as"] != "seat" || got["sold_via"] != "single" {
+		t.Errorf("sold_as and sold_via left out: got %v and %v, want seat and single", got["sold_as"], got["sold_via"])
 	}
 	tiers := decodeMap(t, get(t, router, tiersURL))["tiers"].([]any)
 	if len(tiers) != 2 || tiers[0].(map[string]any)["name"] != "Boxes" || tiers[1].(map[string]any)["name"] != "A floor" {
 		t.Errorf("list: got %v, want Boxes, A floor", tiers)
 	}
 
-	rec = patch(t, router, path, `"1"`, `{"description": null, "per_customer_limit": null, "sold_as": "seat"}`)
+	rec = patch(t, router, path, `"1"`, `{"description": null, "per_customer_limit": null, "sold_as": "seat", "sold_via": "shared"}`)
 	checkETag(t, rec, `"2"`)
 	got := decodeMap(t, rec)
 	if rec.Code != http.StatusOK || got["name"] != "Boxes" || got["description"] != nil ||
-		got["per_customer_limit"] != nil || got["sold_as"] != "seat" {
+		got["per_customer_limit"] != nil || got["sold_as"] != "seat" || got["sold_via"] != "shared" {
 		t.Errorf("PATCH: got %d %v; want the name kept, the others changed", rec.Code, got)
 	}
 	if rec := sendIfMatch(t, router, http.MethodDelete, path, `"2"`, "", ""); rec.Code != http.StatusNoContent {
@@ -87,7 +87,10 @@ func TestTiers_Refusals(t *testing.T) {
 	}{
 		{"nothing set", http.MethodPost, tiersURL, "", `{}`, 400,
 			fieldProblems(tiersURL, "name", "is required", "kind", "must be seated or standing")},
-		{"sold_via can't be sent", http.MethodPost, tiersURL, "", `{"sold_via": "shared"}`, 400, problemJSON(400, `unknown field "sold_via"`, tiersURL)},
+		{"unknown sold_via", http.MethodPost, tiersURL, "", `{"name": "X", "kind": "seated", "sold_via": "both"}`, 400,
+			fieldProblems(tiersURL, "sold_via", "must be single, pass_only or shared")},
+		{"whole sections through passes", http.MethodPost, tiersURL, "", `{"name": "X", "kind": "seated", "sold_as": "section", "sold_via": "shared"}`, 400,
+			fieldProblems(tiersURL, "sold_via", "must be single for a tier sold as whole sections: a pass would split them")},
 		{"empty sold_as", http.MethodPost, tiersURL, "", `{"name": "X", "kind": "seated", "sold_as": ""}`, 400,
 			fieldProblems(tiersURL, "sold_as", "must be seat or section")},
 		{"taken name", http.MethodPost, tiersURL, "", `{"name": "floor", "kind": "seated"}`, 409,
@@ -97,8 +100,8 @@ func TestTiers_Refusals(t *testing.T) {
 		{"list unknown event", http.MethodGet, unknownEvent, "", "", 404, problemJSON(404, "event not found", unknownEvent)},
 		{"list malformed event", http.MethodGet, malformedEvent, "", "", 404, problemJSON(404, "event not found", malformedEvent)},
 		{"get malformed", http.MethodGet, malformed, "", "", 404, problemJSON(404, "tier not found", malformed)},
-		{"null name and sold_as", http.MethodPatch, path, `"1"`, `{"name": null, "sold_as": null}`, 400,
-			fieldProblems(path, "name", "is required", "sold_as", "must be seat or section")},
+		{"null name, sold_as and sold_via", http.MethodPatch, path, `"1"`, `{"name": null, "sold_as": null, "sold_via": null}`, 400,
+			fieldProblems(path, "name", "is required", "sold_as", "must be seat or section", "sold_via", "must be single, pass_only or shared")},
 		{"kind can't change", http.MethodPatch, path, `"1"`, `{"kind": "seated"}`, 400, problemJSON(400, `unknown field "kind"`, path)},
 		{"stale patch", http.MethodPatch, path, `"7"`, `{"name": "X"}`, 412, problemJSON(412, versionMismatchDetail, path)},
 		{"patch onto a taken name", http.MethodPatch, path, `"1"`, `{"name": "vip"}`, 409,

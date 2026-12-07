@@ -28,7 +28,7 @@ func newTierTree(t *testing.T) tierTree {
 
 // tierNamed is a minimal valid standing tier.
 func tierNamed(name string) event.TierInput {
-	return event.TierInput{Name: name, Kind: event.TierStanding, SoldAs: event.SoldAsSeat}
+	return event.TierInput{Name: name, Kind: event.TierStanding, SoldAs: event.SoldAsSeat, SoldVia: event.SoldViaSingle}
 }
 
 // addTier creates a tier of the tree's event through the service.
@@ -62,9 +62,9 @@ func TestTierService_CreateGetUpdateAndDelete(t *testing.T) {
 	tree := newTierTree(t)
 
 	created := addTier(t, tree, event.TierInput{Name: " VIP ", Description: new(" With a drink. "),
-		Kind: event.TierSeated, PerCustomerLimit: new(2), SoldAs: event.SoldAsSection})
+		Kind: event.TierSeated, PerCustomerLimit: new(2), SoldAs: event.SoldAsSection, SoldVia: event.SoldViaSingle})
 	want := event.Tier{ID: created.ID, EventID: tree.event.ID, Name: "VIP", Description: new("With a drink."),
-		Kind: event.TierSeated, PerCustomerLimit: new(2), SoldAs: event.SoldAsSection,
+		Kind: event.TierSeated, PerCustomerLimit: new(2), SoldAs: event.SoldAsSection, SoldVia: event.SoldViaSingle,
 		Version: 1, CreatedAt: created.CreatedAt, UpdatedAt: created.CreatedAt}
 	if !reflect.DeepEqual(created, want) {
 		t.Errorf("Create returned\n %+v\nwant\n %+v", created, want)
@@ -108,6 +108,7 @@ func TestTierService_InvalidInputStoresNothing(t *testing.T) {
 		{Field: "kind", Message: "must be seated or standing"},
 		{Field: "per_customer_limit", Message: "must be between 1 and 2147483647"},
 		{Field: "sold_as", Message: "must be seat or section"},
+		{Field: "sold_via", Message: "must be single, pass_only or shared"},
 	}
 	onUpdate := append([]event.FieldError(nil), common...)
 	onUpdate[2].Message = "can't be changed: delete the tier and create another"

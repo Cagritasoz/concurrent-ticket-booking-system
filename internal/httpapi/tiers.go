@@ -147,52 +147,59 @@ func (h tierHandler) delete(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// tierRequest is the JSON body of POST /events/{id}/tiers. sold_as is optional: seat when left out.
-// sold_via isn't a field until passes exist.
+// tierRequest is the JSON body of POST /events/{id}/tiers. sold_as and sold_via are optional: seat
+// and single when left out.
 type tierRequest struct {
 	Name             string         `json:"name"`
 	Description      *string        `json:"description"`
 	Kind             event.TierKind `json:"kind"`
 	PerCustomerLimit *int           `json:"per_customer_limit"`
 	SoldAs           *event.SoldAs  `json:"sold_as"`
+	SoldVia          *event.SoldVia `json:"sold_via"`
 }
 
 func (r tierRequest) toInput() event.TierInput {
 	in := event.TierInput{
 		Name: r.Name, Description: r.Description, Kind: r.Kind,
-		PerCustomerLimit: r.PerCustomerLimit, SoldAs: event.SoldAsSeat,
+		PerCustomerLimit: r.PerCustomerLimit, SoldAs: event.SoldAsSeat, SoldVia: event.SoldViaSingle,
 	}
 	if r.SoldAs != nil {
 		in.SoldAs = *r.SoldAs
+	}
+	if r.SoldVia != nil {
+		in.SoldVia = *r.SoldVia
 	}
 	return in
 }
 
 // tierPatchShape is the shape a PATCH /tiers/{id} body is checked against, like sectionPatchShape.
 type tierPatchShape struct {
-	Name             string       `json:"name"`
-	Description      *string      `json:"description"`
-	PerCustomerLimit *int         `json:"per_customer_limit"`
-	SoldAs           event.SoldAs `json:"sold_as"`
+	Name             string        `json:"name"`
+	Description      *string       `json:"description"`
+	PerCustomerLimit *int          `json:"per_customer_limit"`
+	SoldAs           event.SoldAs  `json:"sold_as"`
+	SoldVia          event.SoldVia `json:"sold_via"`
 }
 
 // tierPatch is the JSON body of PATCH /tiers/{id}: any subset of the changeable fields, with the
 // three states of patchField (left out, null, a value).
 type tierPatch struct {
-	Name             patchField[string]       `json:"name"`
-	Description      patchField[string]       `json:"description"`
-	PerCustomerLimit patchField[int]          `json:"per_customer_limit"`
-	SoldAs           patchField[event.SoldAs] `json:"sold_as"`
+	Name             patchField[string]        `json:"name"`
+	Description      patchField[string]        `json:"description"`
+	PerCustomerLimit patchField[int]           `json:"per_customer_limit"`
+	SoldAs           patchField[event.SoldAs]  `json:"sold_as"`
+	SoldVia          patchField[event.SoldVia] `json:"sold_via"`
 }
 
 // apply changes in, the tier's current values, by the patch. null clears the description and the
-// limit. A null name or sold_as becomes "", which the service refuses: null never turns sold_as
-// into its default.
+// limit. A null name, sold_as or sold_via becomes "", which the service refuses: null never turns
+// them into their defaults.
 func (p tierPatch) apply(in *event.TierInput) {
 	setRequired(p.Name, &in.Name)
 	setOptional(p.Description, &in.Description)
 	setOptional(p.PerCustomerLimit, &in.PerCustomerLimit)
 	setRequired(p.SoldAs, &in.SoldAs)
+	setRequired(p.SoldVia, &in.SoldVia)
 }
 
 // tierResponse is the JSON form of a tier.
@@ -204,6 +211,7 @@ type tierResponse struct {
 	Kind             event.TierKind `json:"kind"`
 	PerCustomerLimit *int           `json:"per_customer_limit"`
 	SoldAs           event.SoldAs   `json:"sold_as"`
+	SoldVia          event.SoldVia  `json:"sold_via"`
 	Version          int            `json:"version"`
 	CreatedAt        time.Time      `json:"created_at"`
 	UpdatedAt        time.Time      `json:"updated_at"`
@@ -212,7 +220,7 @@ type tierResponse struct {
 func toTierResponse(t event.Tier) tierResponse {
 	return tierResponse{
 		ID: t.ID, EventID: t.EventID, Name: t.Name, Description: t.Description, Kind: t.Kind,
-		PerCustomerLimit: t.PerCustomerLimit, SoldAs: t.SoldAs, Version: t.Version,
+		PerCustomerLimit: t.PerCustomerLimit, SoldAs: t.SoldAs, SoldVia: t.SoldVia, Version: t.Version,
 		CreatedAt: t.CreatedAt.UTC(), UpdatedAt: t.UpdatedAt.UTC(),
 	}
 }

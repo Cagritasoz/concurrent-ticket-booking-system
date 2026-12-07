@@ -3,9 +3,9 @@
 ## Where we are
 
 - **Current milestone:** M1 Postgres + Event, merging into `main` in six parts (see below).
-  Parts 1 (steps 1 to 6a, pull request #2), 2 (steps 6b to 7, pull request #3) and 3 (step 8, pull
-  request #4) are merged; part 4 (step 9) is finished on `milestone/postgres-ticket-catalog`, ready
-  for its pull request.
+  Parts 1 (steps 1 to 6a, pull request #2), 2 (steps 6b to 7, pull request #3), 3 (step 8, pull
+  request #4) and 4 (step 9, pull request #5) are merged; part 5 (step 9b) is in progress on
+  `milestone/postgres-pass-catalog`.
 - **Finished:** M0 Foundation, merged into `main` with CI green (entry point, config, logging,
   HTTP server with health checks and request IDs, graceful shutdown, endpoint and shutdown tests,
   Makefile, lint config and CI workflow).
@@ -34,8 +34,9 @@
   tiers, ticket types, prices, seated tickets, standing places and tiers sold as whole sections,
   and what tickets block elsewhere (deleting a section, seat or row with tickets, and moving an
   event with tickets to another layout).
-- **Next:** the pull request of part 4, then part 5 (step 9b, passes end to end) on
-  `milestone/postgres-pass-catalog`.
+- **In progress:** part 5 of M1 (step 9b, passes end to end), in five stops: tiers' `sold_via`,
+  passes, pass prices, the events a pass covers, and what passes block elsewhere.
+- **Next:** passes (stop 2); tiers' `sold_via` is done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -150,7 +151,7 @@ standing section.
 | 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows (a range of seat numbers or a list of seats per row) and deleted a row at a time; a version but no status, like sections; activating a layout then needs a seat in every seated section | Bulk insert + validation | Done |
 | 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, list, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Done |
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Done |
-| 9b | **Passes end to end** (tables from 6a; decided 2026-12-06): a series' passes (name, description, kind, a seated pass's `seat_selection`), their own prices (`pass_prices`, public or admin like ticket types) and the events they cover, each with the tier its ticket comes from (`pass_events`); tiers can then be sold through passes (`sold_via` `pass_only` or `shared`, `single` until now). Before the event lifecycle, whose announce check needs every `pass_only` tier used by a pass | Child entities + composite foreign keys | Not started |
+| 9b | **Passes end to end** (tables from 6a; decided 2026-12-06): a series' passes (name, description, kind, a seated pass's `seat_selection`), their own prices (`pass_prices`, public or admin like ticket types) and the events they cover, each with the tier its ticket comes from (`pass_events`); tiers can then be sold through passes (`sold_via` `pass_only` or `shared`, `single` until now). Before the event lifecycle, whose announce check needs every `pass_only` tier used by a pass | Child entities + composite foreign keys | In progress |
 | 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Not started |
 | 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a) | Domain rules + pessimistic locking | Not started |
 | 12 | Close M1: API reference in `docs/open`, an end-to-end test (venue → hall → layout → seats → event → tiers → submit → confirm → announce → tickets exist), CI green | springdoc / REST docs + `@SpringBootTest` | Not started |
@@ -508,6 +509,14 @@ standing section.
   (`ErrEventHasTickets`, `EventHasTickets` checked with the event locked). Tests: each refusal
   and the deletes once the tickets are gone, another event's tickets not counted, tickets created
   while a move waits for the lock, the endpoints, each checked by a mutation.
+
+- **Step 9b (in progress):** tiers' `sold_via` (`single`, `pass_only`, `shared`) in the tier
+  endpoints: a `pass_only` tier has no prices (pricing it, or making a priced tier `pass_only`, is
+  a 409, checked with the event locked and the tier read again under the lock); a tier a pass
+  uses can't go back to `single` (409, from `pass_events_tier_sold_via_check` through the `ON
+  UPDATE CASCADE`); a tier sold as whole sections must be `single` (400). Tests: each rule both
+  ways, the cascade to `pass_events`, a tier switched to `pass_only` while a price waits for the
+  lock, the endpoints, each checked by a mutation.
 
 ### Planned M1 endpoints
 

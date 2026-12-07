@@ -45,7 +45,8 @@ func (s *TierPriceService) Get(ctx context.Context, tierID, ticketTypeID uuid.UU
 
 // Create stores the price of a ticket type in the tier. It fails, storing nothing, with a
 // *ValidationError (the amount, or a ticket_type_id that names no type of the tier's event),
-// ErrTierNotFound, ErrTicketSetupLocked or ErrTierPriceExists.
+// ErrTierNotFound, ErrTicketSetupLocked, ErrTierPassOnly (the tier is sold only through passes,
+// whose own price applies) or ErrTierPriceExists.
 func (s *TierPriceService) Create(ctx context.Context, tierID uuid.UUID, in TierPriceInput) (TierPrice, error) {
 	if err := validAmount(in.Amount); err != nil {
 		return TierPrice{}, err
@@ -55,7 +56,7 @@ func (s *TierPriceService) Create(ctx context.Context, tierID uuid.UUID, in Tier
 	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
 
-		// The tier is read only to learn its event, which never changes.
+		// The tier is read first only to learn its event, which never changes.
 		tier, err := q.GetTier(ctx, tierID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTierNotFound
@@ -67,6 +68,18 @@ func (s *TierPriceService) Create(ctx context.Context, tierID uuid.UUID, in Tier
 			return ErrTierNotFound // the event was deleted after the read above, and the tier with it
 		} else if err != nil {
 			return err
+		}
+		// Then again under the event's lock: its sold_via may have changed while we waited
+		// (TierService.Update locks the event too), and a pass_only tier has no prices.
+		tier, err = q.GetTier(ctx, tierID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTierNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("get tier %s: %w", tierID, err)
+		}
+		if SoldVia(tier.SoldVia) == SoldViaPassOnly {
+			return ErrTierPassOnly
 		}
 
 		row, err := q.CreateTierPrice(ctx, eventdb.CreateTierPriceParams{

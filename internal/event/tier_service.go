@@ -59,7 +59,7 @@ func (s *TierService) Create(ctx context.Context, eventID uuid.UUID, in TierInpu
 		}
 		row, err := q.CreateTier(ctx, eventdb.CreateTierParams{
 			EventID: eventID, Name: in.Name, Description: in.Description, Kind: string(in.Kind),
-			PerCustomerLimit: in.limit(), SoldAs: string(in.SoldAs),
+			PerCustomerLimit: in.limit(), SoldAs: string(in.SoldAs), SoldVia: string(in.SoldVia),
 		})
 		if postgres.IsUniqueViolation(err, "ticket_tiers_event_id_name_key") {
 			return ErrTierNameTaken // the unique index is the real check, as for halls
@@ -102,8 +102,9 @@ func (s *TierService) List(ctx context.Context, eventID uuid.UUID) ([]Tier, erro
 // change gets the tier's current values while the row is locked, and the result is checked with
 // the rules of Create, plus that the kind stays as it is. It fails, storing nothing, with
 // ErrTierNotFound, ErrTicketSetupLocked, ErrVersionMismatch, an error from change, a
-// *ValidationError, ErrTierHasTickets (SoldAs changes while the tier has tickets) or
-// ErrTierNameTaken.
+// *ValidationError, ErrTierHasTickets (SoldAs changes while the tier has tickets), ErrTierHasPrices
+// (SoldVia becomes pass_only while the tier has prices), ErrTierUsedByPass (SoldVia becomes single
+// while a pass uses the tier) or ErrTierNameTaken.
 func (s *TierService) Update(ctx context.Context, id uuid.UUID, version int, change func(in *TierInput) error) (Tier, error) {
 	var updated Tier
 	err := s.change(ctx, id, version, func(q *eventdb.Queries, row eventdb.TicketTier) error {
@@ -126,12 +127,28 @@ func (s *TierService) Update(ctx context.Context, id uuid.UUID, version int, cha
 				return ErrTierHasTickets
 			}
 		}
+		if in.SoldVia == SoldViaPassOnly && current.SoldVia != SoldViaPassOnly {
+			// A pass_only tier's own prices would never be charged. The event is locked, and a
+			// price is only created with it locked, so none can be added before the commit.
+			hasPrices, err := q.TierHasPrices(ctx, id)
+			if err != nil {
+				return fmt.Errorf("check prices of tier %s: %w", id, err)
+			}
+			if hasPrices {
+				return ErrTierHasPrices
+			}
+		}
 		stored, err := q.UpdateTier(ctx, eventdb.UpdateTierParams{
 			ID: id, Version: row.Version, Name: in.Name, Description: in.Description,
-			PerCustomerLimit: in.limit(), SoldAs: string(in.SoldAs),
+			PerCustomerLimit: in.limit(), SoldAs: string(in.SoldAs), SoldVia: string(in.SoldVia),
 		})
 		if postgres.IsUniqueViolation(err, "ticket_tiers_event_id_name_key") {
 			return ErrTierNameTaken
+		}
+		if postgres.IsCheckViolation(err, "pass_events_tier_sold_via_check") {
+			// single cascaded to a pass's pass_events row, which takes only tiers sold through
+			// passes: the database is the check, so a pass added meanwhile is seen too.
+			return ErrTierUsedByPass
 		}
 		if err != nil {
 			return fmt.Errorf("update tier %s: %w", id, err)

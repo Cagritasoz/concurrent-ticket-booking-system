@@ -20,7 +20,7 @@ func newDraftEvent(t *testing.T, pool *pgxpool.Pool) eventdb.Event {
 
 // tierIn returns the parameters of a minimal standing tier of the event.
 func tierIn(eventID uuid.UUID, name string) eventdb.CreateTierParams {
-	return eventdb.CreateTierParams{EventID: eventID, Name: name, Kind: "standing", SoldAs: "seat"}
+	return eventdb.CreateTierParams{EventID: eventID, Name: name, Kind: "standing", SoldAs: "seat", SoldVia: "single"}
 }
 
 // createTier stores a tier and returns it.
@@ -52,7 +52,7 @@ func TestCreateTier_StoresEveryColumn(t *testing.T) {
 
 	for name, params := range map[string]eventdb.CreateTierParams{
 		"all columns": {EventID: e.ID, Name: "Boxes", Description: new("Includes a drink."), Kind: "seated",
-			PerCustomerLimit: new(int32(2)), SoldAs: "section"},
+			PerCustomerLimit: new(int32(2)), SoldAs: "section", SoldVia: "single"},
 		"only required columns": tierIn(e.ID, "Floor"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -132,7 +132,7 @@ func TestUpdateTier_ReplacesColumnsAndChecksTheVersion(t *testing.T) {
 	createTier(t, q, tierIn(e.ID, "VIP"))
 
 	params := eventdb.UpdateTierParams{ID: created.ID, Version: 1, Name: "Early bird",
-		Description: new("First 100."), PerCustomerLimit: new(int32(4)), SoldAs: "section"}
+		Description: new("First 100."), PerCustomerLimit: new(int32(4)), SoldAs: "section", SoldVia: "single"}
 	updated, err := q.UpdateTier(t.Context(), params)
 	if err != nil {
 		t.Fatalf("UpdateTier: %v", err)

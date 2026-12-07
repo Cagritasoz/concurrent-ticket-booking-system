@@ -115,8 +115,8 @@ type DeleteEventParams struct {
 // different, or it has been announced (then it may have sold tickets, and stays for history; it
 // is cancelled instead, M1 step 11). An event that isn't announced has sold nothing, so it can go.
 // Its tiers, ticket types, prices and holds go with it (ON DELETE CASCADE); its tickets refuse
-// (no ON DELETE), so the service deletes them first (M1 step 9). Read the event afterwards to
-// tell the cases apart.
+// (no ON DELETE), so run it after GetEventForUpdate and DeleteEventTickets in the same
+// transaction, which also tell the cases apart.
 func (q *Queries) DeleteEvent(ctx context.Context, arg DeleteEventParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteEvent, arg.ID, arg.Version)
 	if err != nil {

@@ -24,7 +24,8 @@ func init() {
 func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	venues *event.VenueService, halls *event.HallService, layouts *event.LayoutService,
 	sections *event.SectionService, seats *event.SeatService, events *event.EventService,
-	series *event.SeriesService) *gin.Engine {
+	series *event.SeriesService, tiers *event.TierService, ticketTypes *event.TicketTypeService,
+	prices *event.TierPriceService, tickets *event.TicketService) *gin.Engine {
 	// gin.New() starts with no middleware. gin.Default() would add Gin's own logger and recovery,
 	// which write plain text to the console. We add our own so every log line goes through slog.
 	router := gin.New()
@@ -115,6 +116,33 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	admin.PATCH("/series/:id", seriesRoutes.update)
 	admin.DELETE("/series/:id", seriesRoutes.delete)
 	admin.GET("/series/:id/events", seriesRoutes.listEvents)
+
+	tierRoutes := tierHandler{service: tiers, logger: logger}
+	admin.POST("/events/:id/tiers", tierRoutes.create)
+	admin.GET("/events/:id/tiers", tierRoutes.list)
+	admin.GET("/tiers/:id", tierRoutes.get)
+	admin.PATCH("/tiers/:id", tierRoutes.update)
+	admin.DELETE("/tiers/:id", tierRoutes.delete)
+
+	ticketTypeRoutes := ticketTypeHandler{service: ticketTypes, logger: logger}
+	admin.POST("/events/:id/ticket-types", ticketTypeRoutes.create)
+	admin.GET("/events/:id/ticket-types", ticketTypeRoutes.list)
+	admin.GET("/ticket-types/:id", ticketTypeRoutes.get)
+	admin.PATCH("/ticket-types/:id", ticketTypeRoutes.update)
+	admin.DELETE("/ticket-types/:id", ticketTypeRoutes.delete)
+
+	priceRoutes := tierPriceHandler{service: prices, logger: logger}
+	admin.POST("/tiers/:id/prices", priceRoutes.create)
+	admin.GET("/events/:id/prices", priceRoutes.list)
+	admin.GET("/tiers/:id/prices/:ticket_type_id", priceRoutes.get)
+	admin.PATCH("/tiers/:id/prices/:ticket_type_id", priceRoutes.update)
+	admin.DELETE("/tiers/:id/prices/:ticket_type_id", priceRoutes.delete)
+
+	ticketRoutes := ticketHandler{service: tickets, logger: logger}
+	admin.POST("/tiers/:id/seats", ticketRoutes.addSeats)
+	admin.POST("/tiers/:id/seats/remove", ticketRoutes.removeSeats)
+	admin.PUT("/tiers/:id/places/:section_id", ticketRoutes.setPlaces)
+	admin.GET("/tiers/:id/places", ticketRoutes.listPlaces)
 
 	return router
 }

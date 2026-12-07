@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -156,11 +157,38 @@ func server(t *testing.T) string {
 	return startedURL
 }
 
+// windowsDockerHost is where Docker listens on Windows: Docker's default named pipe, which Docker
+// Desktop serves.
+const windowsDockerHost = "npipe:////./pipe/docker_engine"
+
+// setWindowsDockerHost tells Testcontainers where Docker is on Windows, unless DOCKER_HOST already
+// does.
+//
+// Without it, Testcontainers checks Docker's pipe with os.Stat, which on Windows has to open the
+// pipe. When every pipe instance is busy (several test binaries of one go test run talking to
+// Docker at once), that open fails with ERROR_PIPE_BUSY, Testcontainers takes the pipe for
+// missing, and the lookup ends in the misleading "rootless Docker is not supported on Windows".
+// It caches that failure for the whole process, so every test of the package fails. DOCKER_HOST
+// is checked before os.Stat, with a Docker client whose pipe dialer waits while the pipe is busy.
+func setWindowsDockerHost() error {
+	if runtime.GOOS != "windows" || os.Getenv("DOCKER_HOST") != "" {
+		return nil
+	}
+	if err := os.Setenv("DOCKER_HOST", windowsDockerHost); err != nil {
+		return fmt.Errorf("set DOCKER_HOST: %w", err)
+	}
+	return nil
+}
+
 // start runs the Postgres container and returns it with its URL. It doesn't use a test's context:
 // the container outlives the test that started it.
 func start() (*tcpostgres.PostgresContainer, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
+
+	if err := setWindowsDockerHost(); err != nil {
+		return nil, "", err
+	}
 
 	// The password only protects a container on a random local port that lives as long as the
 	// tests, so a fixed one is fine. The module also turns fsync off: faster, and nothing here

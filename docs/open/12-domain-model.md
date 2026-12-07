@@ -279,7 +279,7 @@ and pays 6,800.00. Another night the same layout is a concert and the same secti
 | Rule | Enforced by |
 |---|---|
 | A tier sold as whole sections is sold on its own (`sold_via = single`), never through a pass: a pass takes one ticket per event, which would break a table up | The database (`ticket_tiers_section_sold_alone`); since a pass's tier must be `pass_only` or `shared`, it also keeps whole sections out of passes |
-| A section sold whole has all its tickets of the event in that one tier, so it isn't split with another tier | The service, when tiers are given seats (M1 step 9) |
+| A section sold whole has all its tickets of the event in that one tier, so it isn't split with another tier; such a tier is given whole sections only | The service, after every write that gives a tier seats or places, with the event locked (M1 step 9, built) |
 | A booking takes every ticket of the section that isn't killed, or none; a section with a ticket in an admin hold or in another booking isn't offered | The booking service (M3) |
 | `per_customer_limit` counts sections, not tickets ("at most 2 tables per customer") | The booking service (M3) |
 

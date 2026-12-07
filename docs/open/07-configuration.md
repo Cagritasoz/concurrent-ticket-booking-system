@@ -42,6 +42,10 @@ letters, and drop them when they finish, so the user needs permission to create 
 Compose user has it). The database named in the URL is never changed, so it can be the same as
 `DATABASE_URL`. Neither the app nor the tests read `.env`.
 
+`DOCKER_HOST` is Docker's own variable, read by Testcontainers. It needs no setting: on Windows,
+when it is unset, `pgtest` sets it for the test process to Docker's default pipe
+(`npipe:////./pipe/docker_engine`), see `08-development.md`. A value you set yourself is kept.
+
 ## HTTP server
 
 | Variable | Default | Valid values | Meaning |

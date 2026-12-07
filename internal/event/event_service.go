@@ -180,7 +180,9 @@ func toEventPage(rows []eventdb.Event, limit int) EventPage {
 // (the start must be in the future only if it changed: a draft whose date has passed can still be
 // renamed, but not moved into the past). It fails, storing nothing, with ErrEventNotFound,
 // ErrVersionMismatch, ErrEventNotDraft, an error from change, a *ValidationError (also for an
-// unknown series_id), or (when the layout changes) the errors of Create about the new layout.
+// unknown series_id), ErrEventHasPrices (the currency changes while a tier has a price),
+// ErrEventHasTickets (the layout changes while the event has tickets), or (when the layout
+// changes) the errors of Create about the new layout.
 //
 // In one transaction: the event is read without a lock, its version and status checked and the
 // change applied; if the layout changes, the new layout's tree is locked and checked (the parent
@@ -232,6 +234,28 @@ func (s *EventService) Update(ctx context.Context, id uuid.UUID, version int, ch
 		if err := checkDraftVersion(row, expected); err != nil {
 			return err
 		}
+		if in.Currency != row.Currency {
+			// Prices are amounts in the currency. The event is locked, and a price is only created
+			// with it locked, so none can be added between this check and the commit.
+			hasPrices, err := q.EventHasTierPrices(ctx, id)
+			if err != nil {
+				return fmt.Errorf("check prices of event %s: %w", id, err)
+			}
+			if hasPrices {
+				return ErrEventHasPrices
+			}
+		}
+		if in.LayoutID != row.LayoutID {
+			// Tickets are in the old layout's sections and seats. Tickets are only created with the
+			// event locked too, so none can be added between this check and the commit.
+			hasTickets, err := q.EventHasTickets(ctx, id)
+			if err != nil {
+				return fmt.Errorf("check tickets of event %s: %w", id, err)
+			}
+			if hasTickets {
+				return ErrEventHasTickets
+			}
+		}
 
 		p := toEventParams(hallID, in)
 		stored, err := q.UpdateEvent(ctx, eventdb.UpdateEventParams{
@@ -270,28 +294,40 @@ func checkDraftVersion(row eventdb.Event, expected int32) error {
 
 // Delete removes the event with this id. Anything not yet announced can be deleted, since nothing
 // is sold before announcing; it fails with ErrEventNotFound, ErrVersionMismatch, or
-// ErrEventAnnounced for an announced or cancelled event (cancel it instead, M1 step 11). Once
-// tickets exist (M1 step 9), an event's tickets are deleted with it here first.
+// ErrEventAnnounced for an announced or cancelled event (cancel it instead, M1 step 11). Its
+// tickets are deleted first (they have no ON DELETE), then the event with its tiers, ticket
+// types, prices and holds.
 //
-// It is one compare-and-set statement, like LayoutService.Delete, with no lock on the layout: an
-// event's deletion doesn't depend on its layout's state.
+// The event is locked (FOR UPDATE) for that, so no ticket can be created between the two
+// deletes: TicketService locks the event too. The layout isn't locked: an event's deletion
+// doesn't depend on its layout's state.
 func (s *EventService) Delete(ctx context.Context, id uuid.UUID, version int) error {
-	deleted, err := s.queries.DeleteEvent(ctx, eventdb.DeleteEventParams{ID: id, Version: toVersion(version)})
-	if err != nil {
-		return fmt.Errorf("delete event %s: %w", id, err)
-	}
-	if deleted > 0 {
-		return nil
-	}
-	// No event has this id, its version is different, or it is announced: Get tells them apart.
-	event, err := s.Get(ctx, id)
-	if err != nil {
-		return err // ErrEventNotFound, or the database failed
-	}
-	if event.Version != version {
-		return ErrVersionMismatch
-	}
-	return ErrEventAnnounced
+	return postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+
+		row, err := q.GetEventForUpdate(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrEventNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock event %s: %w", id, err)
+		}
+		if row.Version != toVersion(version) {
+			return ErrVersionMismatch
+		}
+		switch EventStatus(row.Status) {
+		case EventAnnounced, EventCancelled:
+			return ErrEventAnnounced
+		}
+
+		if _, err := q.DeleteEventTickets(ctx, id); err != nil {
+			return fmt.Errorf("delete tickets of event %s: %w", id, err)
+		}
+		if _, err := q.DeleteEvent(ctx, eventdb.DeleteEventParams{ID: id, Version: row.Version}); err != nil {
+			return fmt.Errorf("delete event %s: %w", id, err)
+		}
+		return nil // exactly one row: the event is locked and its version and status were checked
+	})
 }
 
 // unknownSeries is the error for a series_id no series has, decided by

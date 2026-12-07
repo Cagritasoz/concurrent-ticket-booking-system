@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -27,6 +28,11 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	var (
 		invalid       *event.ValidationError
 		emptySections *event.EmptySeatedSectionsError
+		tooMany       *event.TooManyTicketsError
+		inOtherTiers  *event.SeatsInOtherTiersError
+		tooManyPlaces *event.TooManyPlacesError
+		overCapacity  *event.OverCapacityError
+		split         *event.SplitSectionsError
 	)
 	switch {
 	case errors.As(err, &invalid): // errors.As also fills invalid, so its Fields can be sent
@@ -34,7 +40,9 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	case errors.Is(err, event.ErrVenueNotFound), errors.Is(err, event.ErrHallNotFound),
 		errors.Is(err, event.ErrLayoutNotFound), errors.Is(err, event.ErrSectionNotFound),
 		errors.Is(err, event.ErrSeatNotFound), errors.Is(err, event.ErrSeatRowNotFound),
-		errors.Is(err, event.ErrEventNotFound), errors.Is(err, event.ErrSeriesNotFound):
+		errors.Is(err, event.ErrEventNotFound), errors.Is(err, event.ErrSeriesNotFound),
+		errors.Is(err, event.ErrTierNotFound), errors.Is(err, event.ErrTicketTypeNotFound),
+		errors.Is(err, event.ErrTierPriceNotFound):
 		writeProblem(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, event.ErrVersionMismatch):
 		writeProblem(c, http.StatusPreconditionFailed, versionMismatchDetail)
@@ -86,6 +94,42 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	case errors.Is(err, event.ErrVenuePlaceLocked):
 		writeProblem(c, http.StatusConflict,
 			"venue's address, location and time zone can't change: confirmed events are in it (a venue that moves is a new venue)")
+	case errors.Is(err, event.ErrTierNameTaken):
+		writeProblem(c, http.StatusConflict, "another tier of this event already has this name")
+	case errors.Is(err, event.ErrTierHasTickets):
+		writeProblem(c, http.StatusConflict, "tier has tickets: sold_as can't change")
+	case errors.Is(err, event.ErrTicketTypeNameTaken):
+		writeProblem(c, http.StatusConflict, "another ticket type of this event already has this name")
+	case errors.Is(err, event.ErrTierPriceExists):
+		writeProblem(c, http.StatusConflict, "this ticket type already has a price in this tier: change it instead")
+	case errors.Is(err, event.ErrEventHasPrices):
+		writeProblem(c, http.StatusConflict, "event has prices: its currency can't change")
+	case errors.Is(err, event.ErrEventHasTickets):
+		writeProblem(c, http.StatusConflict, "event has tickets: take them out of its tiers before moving it to another layout")
+	case errors.Is(err, event.ErrSectionHasTickets):
+		writeProblem(c, http.StatusConflict, "section has tickets: take its seats or places out of the events' tiers first")
+	case errors.Is(err, event.ErrSeatHasTickets):
+		writeProblem(c, http.StatusConflict, "seats with tickets can't be deleted: take them out of the events' tiers first")
+	case errors.Is(err, event.ErrTierNotSeated):
+		writeProblem(c, http.StatusConflict, "tier is standing: it is given places, not seats")
+	case errors.As(err, &tooMany):
+		writeProblem(c, http.StatusBadRequest, fmt.Sprintf(
+			"the request names %d seats: at most %d in one request", tooMany.Seats, event.MaxTicketsPerRequest))
+	case errors.As(err, &inOtherTiers):
+		writeProblem(c, http.StatusConflict, inOtherTiers.Error()+`: send "move": true to move them to this tier`)
+	case errors.Is(err, event.ErrTierNotStanding):
+		writeProblem(c, http.StatusConflict, "tier is seated: it is given seats, not places")
+	case errors.Is(err, event.ErrSectionNotStanding):
+		writeProblem(c, http.StatusConflict, "section is seated: it has seats, not places")
+	case errors.As(err, &tooManyPlaces):
+		writeProblem(c, http.StatusBadRequest, fmt.Sprintf(
+			"the request changes %d places: at most %d in one request", tooManyPlaces.Places, event.MaxTicketsPerRequest))
+	case errors.As(err, &overCapacity):
+		writeProblem(c, http.StatusConflict, overCapacity.Error())
+	case errors.As(err, &split):
+		writeProblem(c, http.StatusConflict, split.Error())
+	case errors.Is(err, event.ErrTicketSetupLocked):
+		writeProblem(c, http.StatusConflict, "event has been announced: its tiers, ticket types, prices and tickets can't change")
 	default: // Handle unexpected errors.
 		logger.ErrorContext(c.Request.Context(), "request failed", "error", err)
 		writeProblem(c, http.StatusInternalServerError, "")

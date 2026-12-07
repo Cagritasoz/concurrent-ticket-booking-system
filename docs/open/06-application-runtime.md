@@ -490,7 +490,8 @@ to another layout. The body names the layout:
 - **Two drafts can be on the same evening**: a draft doesn't take the hall's time slot (only
   submitted, confirmed and announced events do, M1 step 10).
 - **Only drafts change here** (409 "event is not a draft: once submitted it changes through its
-  lifecycle"); a draft can move to another active layout, whose hall it then takes. `status` is an
+  lifecycle"); a draft can move to another active layout, whose hall it then takes, unless it has
+  tickets (409: they are in the old layout's sections; see "What tickets block" below). `status` is an
   unknown field: it changes only through the lifecycle's requests (M1 step 10).
 - **Delete** works until the event is announced, since nothing is sold before; an announced (or
   cancelled) event is a 409 "event is announced: cancel it instead".
@@ -514,7 +515,7 @@ with a name of up to 200 characters that needn't be unique, and an optional desc
   delete does and the join is the 400 above.
 
 **Ticket tiers** (M1 step 9) are an event's price levels: where a ticket is. A tier names no
-section: what it sells is its tickets (later in step 9), each in a section, so a tier can cover
+section: what it sells is its tickets (below), each in a section, so a tier can cover
 several sections and a section can be split between tiers.
 
 ```json
@@ -646,6 +647,22 @@ use the same endpoints, with two more rules. Booking a whole section comes in M3
 - **`sold_as` is read again once the event is locked:** it can change while the tier has no
   tickets, so a tier switched to `section` while the request waited refuses single seats.
 
+**What tickets block.** A ticket names its event's section and seat, so a draft event's tickets
+keep them in place (an event past the draft stage keeps its whole layout from changing already):
+
+| What | Refused while | 409 |
+|---|---|---|
+| Deleting a section (in a draft layout) | an event has tickets in it, seats or standing places | "section has tickets: take its seats or places out of the events' tiers first" |
+| Deleting a seat, or a row of seats | an event has a ticket for one of them | "seats with tickets can't be deleted: take them out of the events' tiers first" |
+| Moving a draft event to another layout | the event has tickets | "event has tickets: take them out of its tiers before moving it to another layout" |
+
+The deletes are refused by the tickets' foreign keys (`tickets_section_id_fkey`,
+`tickets_seat_id_fkey`), recognised by name: Postgres locks the rows it checks, so a ticket
+created at the same time can't slip past. The move is checked with the event locked, as tickets
+are only created with it locked. Deactivating a layout stays allowed while a draft has tickets
+in it, so a private draft can't block the venue; a section's capacity lowered below a draft's
+places is found when the event is announced (M1 step 10).
+
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
 yet (the hall reservation's end when there is one, else the show's); drafts never count.
@@ -710,6 +727,8 @@ application/problem+json`:
 | `409` | setting places of a tier in a seated section | "section is seated: it has seats, not places" |
 | `409` | setting places over the section's capacity, counting the event's other tiers | "Floor holds 500: other tiers have 300 places in it, so this tier can have at most 200" |
 | `409` | putting seats in a tier when some are in another tier of the event, without `"move": true` | "N seats are in other tiers: Block 101 A-1 (Stalls), …: send "move": true to move them to this tier", naming up to 10 |
+| `409` | deleting a section, a seat or a row of seats that has tickets of an event | "section has tickets: take its seats or places out of the events' tiers first" / "seats with tickets can't be deleted: take them out of the events' tiers first" |
+| `409` | moving a draft event with tickets to another layout | "event has tickets: take them out of its tiers before moving it to another layout" |
 | `409` | putting seats or places in a tier so that a section sold whole would have tickets in another tier too | "a section sold whole can't be shared with another tier: Block 101 (Boxes, VIP), …", naming up to 10 |
 | `409` | putting seats in a tier when the event's layout isn't active (or its hall or venue is archived) | "layout is not active" / "layout is archived: restore it first" / … |
 | `409` | creating, changing or deleting a tier, ticket type, price or ticket of an announced or cancelled event | "event has been announced: its tiers, ticket types, prices and tickets can't change" |

@@ -892,3 +892,149 @@ func TestTicketServiceWholeSections_SoldAsChangedMeanwhile(t *testing.T) {
 	}
 	tt.checkTickets(t, map[string]string{})
 }
+
+// What tickets block elsewhere.
+
+// A section, seat or row with tickets of a draft event can't be deleted from its layout (a draft
+// again): the tickets' foreign keys refuse it, named as the module's errors. Once the tickets are
+// taken out of their tiers, the deletes go through.
+func TestTicketService_TicketsBlockDeletesInTheLayout(t *testing.T) {
+	tt := newTicketTree(t)
+	tt.add(t, tt.stalls, event.SeatSelection{SeatIDs: tt.ids("101 A-1", "101 A-2")}, false)
+	tt.setPlaces(t, tt.pit, tt.floor, 10)
+	if _, err := tt.layouts.Deactivate(t.Context(), tt.layout.ID, tt.layout.Version); err != nil {
+		t.Fatalf("Deactivate: %v", err)
+	}
+	seats := event.NewSeatService(tt.pool)
+	deleteRow := func(label string) error {
+		_, err := seats.DeleteRow(t.Context(), tt.b101.ID, label)
+		return err
+	}
+
+	for _, c := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"a seated section", tt.sections.Delete(t.Context(), tt.b101.ID, tt.b101.Version), event.ErrSectionHasTickets},
+		{"a standing section", tt.sections.Delete(t.Context(), tt.floor.ID, tt.floor.Version), event.ErrSectionHasTickets},
+		{"a seat", seats.Delete(t.Context(), tt.seats["101 A-1"].ID, tt.seats["101 A-1"].Version), event.ErrSeatHasTickets},
+		{"a row", deleteRow("A"), event.ErrSeatHasTickets},
+	} {
+		if !errors.Is(c.err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, c.err, c.want)
+		}
+	}
+	tt.checkTickets(t, map[string]string{"101 A-1": "Stalls", "101 A-2": "Stalls"})
+
+	// Without tickets: a row, a section, and the same row once its seats are out of Stalls.
+	if err := deleteRow("B"); err != nil {
+		t.Errorf("delete row B, without tickets: %v", err)
+	}
+	if err := tt.sections.Delete(t.Context(), tt.b102.ID, tt.b102.Version); err != nil {
+		t.Errorf("delete Block 102, without tickets: %v", err)
+	}
+	tt.remove(t, tt.stalls, sections(tt.b101))
+	if err := deleteRow("A"); err != nil {
+		t.Errorf("delete row A once out of Stalls: %v", err)
+	}
+	tt.setPlaces(t, tt.pit, tt.floor, 0)
+	if err := tt.sections.Delete(t.Context(), tt.floor.ID, tt.floor.Version); err != nil {
+		t.Errorf("delete the Floor once Pit has no places: %v", err)
+	}
+}
+
+// otherActiveLayout inserts a second active layout of the event's hall, with a standing section,
+// for an event to move to.
+func (tt ticketTree) otherActiveLayout(t *testing.T) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := tt.pool.QueryRow(t.Context(), `WITH l AS (INSERT INTO layouts (hall_id, name, status) VALUES ($1, 'Theatre', 'active') RETURNING id)
+		INSERT INTO sections (layout_id, name, kind, capacity, position) SELECT id, 'Floor', 'standing', 500, 1 FROM l
+		RETURNING layout_id`, tt.layout.HallID).Scan(&id); err != nil {
+		t.Fatalf("insert another layout: %v", err)
+	}
+	return id
+}
+
+// moveTo moves the event to the layout through EventService.Update.
+func (tt ticketTree) moveTo(t *testing.T, layoutID uuid.UUID) error {
+	t.Helper()
+	ev, err := tt.events.Get(t.Context(), tt.event.ID)
+	if err != nil {
+		t.Fatalf("Get event: %v", err)
+	}
+	_, err = tt.events.Update(t.Context(), ev.ID, ev.Version, func(in *event.EventInput) error {
+		in.LayoutID = layoutID
+		return nil
+	})
+	return err
+}
+
+// An event with tickets keeps its layout: they are in its sections. Without them it moves.
+func TestTicketService_AnEventWithTicketsKeepsItsLayout(t *testing.T) {
+	tt := newTicketTree(t)
+	theatre := tt.otherActiveLayout(t)
+	tt.setPlaces(t, tt.pit, tt.floor, 1)
+
+	if err := tt.moveTo(t, theatre); !errors.Is(err, event.ErrEventHasTickets) {
+		t.Fatalf("move with tickets: got %v, want ErrEventHasTickets", err)
+	}
+	// Other changes still go through.
+	ev, err := tt.events.Update(t.Context(), tt.event.ID, tt.event.Version, func(in *event.EventInput) error {
+		in.Name = "Duman, live"
+		return nil
+	})
+	if err != nil || ev.LayoutID != tt.layout.ID {
+		t.Fatalf("rename: got %+v, %v; want the same layout", ev, err)
+	}
+
+	// Without its own tickets it moves; another event's tickets in the layout don't count.
+	tt.setPlaces(t, tt.pit, tt.floor, 0)
+	other := addEvent(t, tt.eventTree, show(tt.layout.ID, "Duman, second night", 15))
+	ga, err := tt.tiers.Create(t.Context(), other.ID, event.TierInput{Name: "GA", Kind: event.TierStanding, SoldAs: event.SoldAsSeat})
+	if err != nil {
+		t.Fatalf("Create tier: %v", err)
+	}
+	tt.setPlaces(t, ga, tt.floor, 1)
+	if err := tt.moveTo(t, theatre); err != nil {
+		t.Errorf("move without tickets: %v", err)
+	}
+}
+
+// The check runs with the event locked: tickets created while the move waits for the lock are seen.
+func TestTicketService_TicketsCreatedWhileAMoveWaitsKeepTheLayout(t *testing.T) {
+	tt := newTicketTree(t)
+	theatre := tt.otherActiveLayout(t)
+
+	tickets, err := tt.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer func() { _ = tickets.Rollback(t.Context()) }()
+	q := eventdb.New(tickets)
+	if _, err := q.GetEventForUpdate(t.Context(), tt.event.ID); err != nil { // as TicketService does
+		t.Fatalf("lock event: %v", err)
+	}
+	if _, err := q.CreateStandingTickets(t.Context(), eventdb.CreateStandingTicketsParams{
+		EventID: tt.event.ID, TierID: tt.pit.ID, SectionID: tt.floor.ID, Places: 5,
+	}); err != nil {
+		t.Fatalf("create places: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := tt.events.Update(t.Context(), tt.event.ID, tt.event.Version, func(in *event.EventInput) error {
+			in.LayoutID = theatre
+			return nil
+		})
+		done <- err
+	}()
+	waitForALockWait(t, tt.pool)
+	if err := tickets.Commit(t.Context()); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := <-done; !errors.Is(err, event.ErrEventHasTickets) {
+		t.Errorf("got %v, want ErrEventHasTickets", err)
+	}
+}

@@ -182,11 +182,14 @@ func (s *SeatService) Update(ctx context.Context, id uuid.UUID, version int, cha
 }
 
 // Delete removes the seat with this id. It fails with ErrSeatNotFound, ErrVenueArchived,
-// ErrHallArchived, ErrLayoutArchived, ErrLayoutNotDraft or ErrVersionMismatch. Once tickets exist
-// (M1 step 9), a seat a ticket uses can't be deleted.
+// ErrHallArchived, ErrLayoutArchived, ErrLayoutNotDraft, ErrVersionMismatch or ErrSeatHasTickets (a
+// ticket of an event uses it: take it out of its tier first).
 func (s *SeatService) Delete(ctx context.Context, id uuid.UUID, version int) error {
 	return s.change(ctx, id, version, func(q *eventdb.Queries, row eventdb.Seat) error {
 		deleted, err := q.DeleteSeat(ctx, eventdb.DeleteSeatParams{ID: id, Version: row.Version})
+		if ticketsUse(err) {
+			return ErrSeatHasTickets
+		}
 		if err != nil {
 			return fmt.Errorf("delete seat %s: %w", id, err)
 		}
@@ -201,8 +204,9 @@ func (s *SeatService) Delete(ctx context.Context, id uuid.UUID, version int) err
 // DeleteRow removes every seat of the section's row with this label (ignoring case) and returns
 // how many it removed: the opposite of CreateRows for one row. Like a bulk create it checks no
 // seat versions. It fails with a *ValidationError for a blank label, ErrSectionNotFound,
-// ErrVenueArchived, ErrHallArchived, ErrLayoutArchived, ErrLayoutNotDraft, ErrSectionNotSeated, or
-// ErrSeatRowNotFound if the section has no such row.
+// ErrVenueArchived, ErrHallArchived, ErrLayoutArchived, ErrLayoutNotDraft, ErrSectionNotSeated,
+// ErrSeatRowNotFound if the section has no such row, or ErrSeatHasTickets if a seat of the row
+// has a ticket (nothing is deleted then).
 func (s *SeatService) DeleteRow(ctx context.Context, sectionID uuid.UUID, rowLabel string) (int, error) {
 	rowLabel = strings.TrimSpace(rowLabel)
 	if rowLabel == "" {
@@ -217,6 +221,9 @@ func (s *SeatService) DeleteRow(ctx context.Context, sectionID uuid.UUID, rowLab
 		}
 		var err error
 		deleted, err = q.DeleteSeatRow(ctx, eventdb.DeleteSeatRowParams{SectionID: sectionID, RowLabel: rowLabel})
+		if ticketsUse(err) {
+			return ErrSeatHasTickets
+		}
 		if err != nil {
 			return fmt.Errorf("delete row %q of section %s: %w", rowLabel, sectionID, err)
 		}

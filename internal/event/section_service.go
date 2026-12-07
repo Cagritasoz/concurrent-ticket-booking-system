@@ -174,13 +174,18 @@ func (s *SectionService) Update(ctx context.Context, id uuid.UUID, version int, 
 }
 
 // Delete removes the section with this id, and with it its seats. It fails with
-// ErrSectionNotFound, ErrVenueArchived, ErrHallArchived, ErrLayoutArchived, ErrLayoutNotDraft or
-// ErrVersionMismatch. Unlike deleting a hall or a layout, it needs the layout to be a draft: it
-// changes the layout's definition, and on an active layout it could remove the last section that
-// Activate counted. Once tickets exist (M1 step 9), a section a ticket uses can't be deleted.
+// ErrSectionNotFound, ErrVenueArchived, ErrHallArchived, ErrLayoutArchived, ErrLayoutNotDraft,
+// ErrVersionMismatch or ErrSectionHasTickets. Unlike deleting a hall or a layout, it needs the
+// layout to be a draft: it changes the layout's definition, and on an active layout it could
+// remove the last section that Activate counted. A section with tickets can't be deleted until
+// they are taken out of their tiers; they can only be a draft event's, since a layout can't go
+// back to a draft once an event of it has left the draft stage.
 func (s *SectionService) Delete(ctx context.Context, id uuid.UUID, version int) error {
 	return s.change(ctx, id, version, func(q *eventdb.Queries, row eventdb.Section) error {
 		deleted, err := q.DeleteSection(ctx, eventdb.DeleteSectionParams{ID: id, Version: row.Version})
+		if ticketsUse(err) {
+			return ErrSectionHasTickets
+		}
 		if err != nil {
 			return fmt.Errorf("delete section %s: %w", id, err)
 		}

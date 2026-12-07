@@ -231,6 +231,24 @@ func (q *Queries) DeleteTierTickets(ctx context.Context, tierID uuid.UUID) (int6
 	return result.RowsAffected(), nil
 }
 
+const eventHasTickets = `-- name: EventHasTickets :one
+SELECT EXISTS (
+    SELECT 1 FROM tickets
+    WHERE tier_id IN (SELECT tt.id FROM ticket_tiers tt WHERE tt.event_id = $1)
+)
+`
+
+// EventHasTickets reports whether the event has any ticket. An event with tickets keeps its
+// layout, since they are in its sections. Lock the event (FOR UPDATE) first, so that no ticket
+// can be created between this check and the change it is for. It finds them through the event's
+// tiers (tickets_tier_id_status_idx), as DeleteEventTickets does.
+func (q *Queries) EventHasTickets(ctx context.Context, eventID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, eventHasTickets, eventID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listInvalidSeatedSections = `-- name: ListInvalidSeatedSections :many
 
 SELECT requested.id::uuid AS id
@@ -380,17 +398,17 @@ func (q *Queries) ListSelectedSeatsInOtherTiers(ctx context.Context, arg ListSel
 const listSplitSections = `-- name: ListSplitSections :many
 SELECT sec.name AS section_name,
        array_agg(DISTINCT tt.name ORDER BY tt.name)::text[] AS tier_names,
-       count(*) OVER () AS total
+    count(*) OVER () AS total
 FROM tickets t
-JOIN sections sec ON sec.id = t.section_id
-JOIN ticket_tiers tt ON tt.id = t.tier_id
+         JOIN sections sec ON sec.id = t.section_id
+         JOIN ticket_tiers tt ON tt.id = t.tier_id
 WHERE t.event_id = $1
   AND (t.section_id = ANY($2::uuid[])
-       OR t.section_id IN (SELECT s.section_id FROM seats s WHERE s.id = ANY($3::uuid[])))
+    OR t.section_id IN (SELECT s.section_id FROM seats s WHERE s.id = ANY($3::uuid[])))
 GROUP BY sec.id
 HAVING count(DISTINCT t.tier_id) > 1 AND bool_or(tt.sold_as = 'section')
 ORDER BY sec.position, sec.name
-LIMIT $4::integer
+    LIMIT $4::integer
 `
 
 type ListSplitSectionsParams struct {

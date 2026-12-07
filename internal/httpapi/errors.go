@@ -104,6 +104,12 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "this ticket type already has a price in this tier: change it instead")
 	case errors.Is(err, event.ErrEventHasPrices):
 		writeProblem(c, http.StatusConflict, "event has prices: its currency can't change")
+	case errors.Is(err, event.ErrEventHasTickets):
+		writeProblem(c, http.StatusConflict, "event has tickets: take them out of its tiers before moving it to another layout")
+	case errors.Is(err, event.ErrSectionHasTickets):
+		writeProblem(c, http.StatusConflict, "section has tickets: take its seats or places out of the events' tiers first")
+	case errors.Is(err, event.ErrSeatHasTickets):
+		writeProblem(c, http.StatusConflict, "seats with tickets can't be deleted: take them out of the events' tiers first")
 	case errors.Is(err, event.ErrTierNotSeated):
 		writeProblem(c, http.StatusConflict, "tier is standing: it is given places, not seats")
 	case errors.As(err, &tooMany):

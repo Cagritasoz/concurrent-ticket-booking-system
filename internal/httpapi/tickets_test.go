@@ -19,6 +19,7 @@ import (
 // seats 1 to 3) and a standing "Floor", and its seated tiers Stalls and VIP.
 type seatedEvent struct {
 	eventID               string
+	layout                eventdb.Layout // as inserted, a draft before activateThroughAPI
 	block, floor          eventdb.Section
 	seats                 []uuid.UUID // A-1, A-2, A-3
 	stallsSeats, vipSeats string      // the URLs to put seats in each tier
@@ -28,7 +29,7 @@ type seatedEvent struct {
 func newSeatedEvent(t *testing.T, router http.Handler, pool *pgxpool.Pool) seatedEvent {
 	t.Helper()
 	layout := newSectionLayout(t, pool)
-	var e seatedEvent
+	e := seatedEvent{layout: layout}
 	e.block = insertSectionRow(t, pool, eventdb.CreateSectionParams{LayoutID: layout.ID, Name: "Block 101", Kind: "seated", Position: 1})
 	e.floor = insertSectionRow(t, pool, eventdb.CreateSectionParams{
 		LayoutID: layout.ID, Name: "Floor", Kind: "standing", Capacity: new(int32(500)), Position: 2})
@@ -350,5 +351,49 @@ func TestTickets_WholeSections(t *testing.T) {
 
 	if got := ticketTiers(t, pool, e.eventID); got["Boxes"] != 3 || got["Pit"] != 10 || len(got) != 2 {
 		t.Errorf("tickets per tier: got %v, want Boxes 3, Pit 10", got)
+	}
+}
+
+func TestTickets_BlockDeletesAndMoves(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	e := newSeatedEvent(t, router, pool)
+	post(t, router, e.stallsSeats, "application/json", fmt.Sprintf(`{"seat_ids": [%q]}`, e.seats[0]))
+	put(t, router, strings.TrimSuffix(e.standingSeats, "/seats")+"/places/"+e.floor.ID.String(), `{"places": 1}`)
+
+	// Another active layout of the hall, for the event to move to.
+	var theatre uuid.UUID
+	if err := pool.QueryRow(t.Context(), `WITH l AS (INSERT INTO layouts (hall_id, name, status) VALUES ($1, 'Theatre', 'active') RETURNING id)
+		INSERT INTO sections (layout_id, name, kind, capacity, position) SELECT id, 'Floor', 'standing', 500, 1 FROM l
+		RETURNING layout_id`, e.layout.HallID).Scan(&theatre); err != nil {
+		t.Fatalf("insert another layout: %v", err)
+	}
+	event := eventPath(e.eventID)
+	checkProblem(t, patch(t, router, event, `"1"`, fmt.Sprintf(`{"layout_id": %q}`, theatre)), http.StatusConflict,
+		problemJSON(409, "event has tickets: take them out of its tiers before moving it to another layout", event))
+
+	// The layout a draft again, for its sections and seats to change.
+	if _, err := pool.Exec(t.Context(), `UPDATE layouts SET status = 'draft' WHERE id = $1`, e.layout.ID); err != nil {
+		t.Fatalf("deactivate: %v", err)
+	}
+	const sectionHas = "section has tickets: take its seats or places out of the events' tiers first"
+	const seatsHave = "seats with tickets can't be deleted: take them out of the events' tiers first"
+	rows := sectionPath(e.block.ID) + "/seats"
+	for _, tt := range []struct {
+		name, path, want string
+		rec              *httptest.ResponseRecorder
+	}{
+		{"a seated section", sectionPath(e.block.ID), sectionHas,
+			sendIfMatch(t, router, http.MethodDelete, sectionPath(e.block.ID), `"1"`, "", "")},
+		{"a standing section", sectionPath(e.floor.ID), sectionHas,
+			sendIfMatch(t, router, http.MethodDelete, sectionPath(e.floor.ID), `"1"`, "", "")},
+		{"a seat", seatPath(e.seats[0]), seatsHave, sendIfMatch(t, router, http.MethodDelete, seatPath(e.seats[0]), `"1"`, "", "")},
+		{"a row", rows, seatsHave, send(t, router, http.MethodDelete, rows+"?row=A", "", "")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checkProblem(t, tt.rec, http.StatusConflict, problemJSON(409, tt.want, tt.path))
+		})
+	}
+	if got := ticketTiers(t, pool, e.eventID); got["Stalls"] != 1 || got["Pit"] != 1 || len(got) != 2 {
+		t.Errorf("tickets after refusals: got %v, want Stalls 1, Pit 1", got)
 	}
 }

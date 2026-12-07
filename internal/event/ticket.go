@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"uuid"
+
+	"github.com/Cagritasoz/concurrent-ticket-booking-system/internal/platform/postgres"
 )
 
 // MaxTicketsPerRequest is the most seats (tickets) one request may put in, or take out of, a
@@ -145,4 +147,28 @@ type OverCapacityError struct {
 func (e *OverCapacityError) Error() string {
 	return fmt.Sprintf("%s holds %d: other tiers have %d places in it, so this tier can have at most %d",
 		e.Section, e.Capacity, e.Taken, max(e.Capacity-e.Taken, 0))
+}
+
+// What tickets block elsewhere. A ticket names its event's section and seat, so the venue tree
+// under a draft event's tickets can't be deleted from under them, and the event can't move to
+// another layout while they are in this one. httpapi turns these into 409 Conflict.
+var (
+	// ErrSectionHasTickets: a section with tickets of an event can't be deleted; take its seats or
+	// places out of the tiers first.
+	ErrSectionHasTickets = errors.New("section has tickets")
+	// ErrSeatHasTickets: a seat with a ticket of an event can't be deleted, alone or with its row;
+	// take it out of its tier first.
+	ErrSeatHasTickets = errors.New("seat has tickets")
+	// ErrEventHasTickets: an event with tickets can't move to another layout, since they are in
+	// this one's sections; take them out of its tiers first.
+	ErrEventHasTickets = errors.New("event has tickets")
+)
+
+// ticketsUse reports whether err is a delete refused because a ticket uses the row: its section
+// (tickets_section_id_fkey) or its seat (tickets_seat_id_fkey). Deleting a section deletes its
+// seats too (ON DELETE CASCADE), so either can be the one Postgres names. The foreign key is the
+// check: Postgres locks the rows it checks, so a ticket created at the same time can't slip past.
+func ticketsUse(err error) bool {
+	return postgres.IsForeignKeyViolation(err, "tickets_section_id_fkey") ||
+		postgres.IsForeignKeyViolation(err, "tickets_seat_id_fkey")
 }

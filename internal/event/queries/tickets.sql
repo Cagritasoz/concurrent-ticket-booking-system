@@ -171,3 +171,13 @@ JOIN sections sec ON sec.id = t.section_id
 WHERE t.tier_id = @tier_id
 GROUP BY sec.id
 ORDER BY sec.position, sec.name;
+
+-- name: EventHasTickets :one
+-- EventHasTickets reports whether the event has any ticket. An event with tickets keeps its
+-- layout, since they are in its sections. Lock the event (FOR UPDATE) first, so that no ticket
+-- can be created between this check and the change it is for. It finds them through the event's
+-- tiers (tickets_tier_id_status_idx), as DeleteEventTickets does.
+SELECT EXISTS (
+    SELECT 1 FROM tickets
+    WHERE tier_id IN (SELECT tt.id FROM ticket_tiers tt WHERE tt.event_id = @event_id)
+);

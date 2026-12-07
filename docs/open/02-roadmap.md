@@ -2,9 +2,10 @@
 
 ## Where we are
 
-- **Current milestone:** M1 Postgres + Event, merging into `main` in five parts (see below).
+- **Current milestone:** M1 Postgres + Event, merging into `main` in six parts (see below).
   Parts 1 (steps 1 to 6a, pull request #2), 2 (steps 6b to 7, pull request #3) and 3 (step 8, pull
-  request #4) are merged; part 4 is in progress on `milestone/postgres-ticket-catalog`.
+  request #4) are merged; part 4 (step 9) is finished on `milestone/postgres-ticket-catalog`, ready
+  for its pull request.
 - **Finished:** M0 Foundation, merged into `main` with CI green (entry point, config, logging,
   HTTP server with health checks and request IDs, graceful shutdown, endpoint and shutdown tests,
   Makefile, lint config and CI workflow).
@@ -29,9 +30,12 @@
   seats are created a row at a time, many at once, and deleted a row at a time).
   Step 8 (part 3): events and series end to end, in four stops: the event queries, the event
   service and endpoints (draft events), the rules events bring to the venue tree, and series.
-- **In progress:** part 4 of M1 (step 9), in six stops: tiers, ticket types, prices, seated tickets,
-  standing tickets and tiers sold as whole sections, and what tickets block elsewhere.
-- **Next:** what tickets block elsewhere (stop 6); tiers, ticket types, prices, seated tickets, standing places and tiers sold as whole sections are done.
+  Step 9 (part 4): ticket tiers, ticket types, prices and tickets end to end, in six stops:
+  tiers, ticket types, prices, seated tickets, standing places and tiers sold as whole sections,
+  and what tickets block elsewhere (deleting a section, seat or row with tickets, and moving an
+  event with tickets to another layout).
+- **Next:** the pull request of part 4, then part 5 (step 9b, passes end to end) on
+  `milestone/postgres-pass-catalog`.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -145,7 +149,7 @@ standing section.
 | 6d | **Sections end to end:** queries, service and nested endpoints under a layout; a version but no status (sections belong to their layout's definition) | The same, one level down | Done |
 | 7 | **Seats end to end** (table from 6a): queries, service and endpoints for a seated section's seats, created in bulk by rows (a range of seat numbers or a list of seats per row) and deleted a row at a time; a version but no status, like sections; activating a layout then needs a seat in every seated section | Bulk insert + validation | Done |
 | 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, list, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Done |
-| 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | In progress |
+| 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Done |
 | 9b | **Passes end to end** (tables from 6a; decided 2026-12-06): a series' passes (name, description, kind, a seated pass's `seat_selection`), their own prices (`pass_prices`, public or admin like ticket types) and the events they cover, each with the tier its ticket comes from (`pass_events`); tiers can then be sold through passes (`sold_via` `pass_only` or `shared`, `single` until now). Before the event lifecycle, whose announce check needs every `pass_only` tier used by a pass | Child entities + composite foreign keys | Not started |
 | 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Not started |
 | 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a) | Domain rules + pessimistic locking | Not started |
@@ -445,7 +449,7 @@ standing section.
   event and series lists. Tests: every rule and refusal, a join and a delete at the same moment in
   both orders, concurrent updates with one winner, a failing database, and every endpoint
   through the whole stack. Only drafts join or leave a series; after that it is a step 11 question.
-- **Step 9 (in progress):** `tiers.sql`: create, get, get-and-lock, list an event's tiers in creation
+- **Step 9 (done):** `tiers.sql`: create, get, get-and-lock, list an event's tiers in creation
   order, update and delete with the version checked, and whether a tier has tickets. Tested with
   the constraint names the service will map (`ticket_tiers_event_id_name_key`,
   `ticket_tiers_event_id_fkey`), prices deleted with their tier, and tickets that keep it.
@@ -498,6 +502,12 @@ standing section.
   seats refused, a box never split (a moved seat, a seat with no ticket yet, either tier first),
   the whole box taken with move, another event's tickets not counted, standing boxes, `sold_as`
   changed while a request waits, the endpoints, each checked by a mutation.
+  What tickets block elsewhere: deleting a section, a seat or a row of seats with tickets of an
+  event is a 409 (`ErrSectionHasTickets`, `ErrSeatHasTickets`), recognised from the tickets'
+  foreign keys by name; moving a draft event with tickets to another layout is a 409
+  (`ErrEventHasTickets`, `EventHasTickets` checked with the event locked). Tests: each refusal
+  and the deletes once the tickets are gone, another event's tickets not counted, tickets created
+  while a move waits for the lock, the endpoints, each checked by a mutation.
 
 ### Planned M1 endpoints
 

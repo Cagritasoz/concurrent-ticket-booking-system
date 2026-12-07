@@ -255,6 +255,15 @@ func (s *EventService) Update(ctx context.Context, id uuid.UUID, version int, ch
 			if hasTickets {
 				return ErrEventHasTickets
 			}
+			// A same_seat pass keeps one seat for all its events, so they stay in one layout. A
+			// pass only gains an event with it locked, so none can join between this check and the commit.
+			inSameSeatPass, err := q.EventInSameSeatPass(ctx, id)
+			if err != nil {
+				return fmt.Errorf("check same_seat passes of event %s: %w", id, err)
+			}
+			if inSameSeatPass {
+				return ErrEventInSameSeatPass
+			}
 		}
 
 		p := toEventParams(hallID, in)
@@ -266,6 +275,12 @@ func (s *EventService) Update(ctx context.Context, id uuid.UUID, version int, ch
 		})
 		if postgres.IsForeignKeyViolation(err, "events_series_id_fkey") {
 			return unknownSeries()
+		}
+		if postgres.IsForeignKeyViolation(err, "pass_events_event_id_fkey") {
+			// A pass covers events of its series in its currency, and its foreign key holds both
+			// in place. Postgres checks with the rows locked, so a pass gaining the event at the
+			// same moment can't slip past.
+			return ErrEventHasPasses
 		}
 		if err != nil {
 			return fmt.Errorf("update event %s: %w", id, err)
@@ -323,7 +338,17 @@ func (s *EventService) Delete(ctx context.Context, id uuid.UUID, version int) er
 		if _, err := q.DeleteEventTickets(ctx, id); err != nil {
 			return fmt.Errorf("delete tickets of event %s: %w", id, err)
 		}
-		if _, err := q.DeleteEvent(ctx, eventdb.DeleteEventParams{ID: id, Version: row.Version}); err != nil {
+		// A pass's event and tier have no ON DELETE: the event is refused while a pass covers it.
+		// Postgres checks with the rows locked, so a pass gaining the event at the same moment
+		// can't slip past. The pass's tier is in this event and goes with it, so both keys break
+		// at once and Postgres names the first it checks: today the event's (tested); the tier's
+		// is mapped too so a change of that order can't turn the refusal into a 500.
+		_, err = q.DeleteEvent(ctx, eventdb.DeleteEventParams{ID: id, Version: row.Version})
+		if postgres.IsForeignKeyViolation(err, "pass_events_event_id_fkey") ||
+			postgres.IsForeignKeyViolation(err, "pass_events_tier_id_fkey") {
+			return ErrEventHasPasses
+		}
+		if err != nil {
 			return fmt.Errorf("delete event %s: %w", id, err)
 		}
 		return nil // exactly one row: the event is locked and its version and status were checked

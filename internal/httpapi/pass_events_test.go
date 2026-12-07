@@ -196,3 +196,54 @@ func TestPassEvents_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		t.Errorf("the error isn't logged:\n%s", logs.String())
 	}
 }
+
+// What passes block elsewhere, through the API: each refusal is a 409 that says the way out.
+func TestPasses_BlockChangesElsewhere(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	concert, theatre := newActiveLayout(t, router, pool), newActiveLayout(t, router, pool)
+	seriesID := postSeries(t, router, "Festival 2027")
+	passesURL := seriesPath + "/" + seriesID + "/passes"
+	fri := postEvent(t, router, seriesEventJSON(concert.ID, seriesID, "Friday", 12))
+	quota := idOf(postTier(t, router, eventPath(fri)+"/tiers", tierJSON("Quota", "standing", "pass_only")))
+	seat := idOf(postTier(t, router, eventPath(fri)+"/tiers", tierJSON("Season", "seated", "pass_only")))
+	cover := func(passURL, tierID string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"event_id": "%s", "tier_id": "%s"}`, fri, tierID)
+		if rec := post(t, router, passURL+"/events", "application/json", body); rec.Code != http.StatusCreated {
+			t.Fatalf("cover: got %d\n%s", rec.Code, rec.Body)
+		}
+	}
+	standing := postPass(t, router, passesURL, `{"name": "3-day pass", "kind": "standing", "currency": "TRY"}`)
+	cover(standing, quota)
+	season := postPass(t, router, passesURL, `{"name": "Season", "kind": "seated", "seat_selection": "same_seat", "currency": "TRY"}`)
+	cover(season, seat)
+	priced := postPass(t, router, passesURL, `{"name": "Priced", "kind": "standing", "currency": "TRY"}`)
+	postPassPrice(t, router, priced+"/prices", `{"name": "Adult", "amount": 130000}`)
+	tierURL := tiersPath + "/" + quota
+	const hasPasses = "passes cover the event: take it out of them before deleting it or changing its series or currency"
+
+	for _, tt := range []struct {
+		name, method, path, body, want string
+	}{
+		{"delete a covered event", http.MethodDelete, eventPath(fri), "", hasPasses},
+		{"change a covered event's currency", http.MethodPatch, eventPath(fri), `{"currency": "EUR"}`, hasPasses},
+		{"take a covered event out of its series", http.MethodPatch, eventPath(fri), `{"series_id": null}`, hasPasses},
+		{"move an event of a same_seat pass", http.MethodPatch, eventPath(fri), fmt.Sprintf(`{"layout_id": "%s"}`, theatre.ID),
+			"a same_seat pass covers the event: its events stay in one layout, so take it out of the pass before moving it"},
+		{"delete a pass's tier", http.MethodDelete, tierURL, "",
+			"a pass takes tickets from the tier: give the pass another tier, or take the event out of it, first"},
+		{"change the currency of a pass with prices", http.MethodPatch, priced, `{"currency": "EUR"}`,
+			"pass has prices: its currency can't change"},
+		{"change the currency of a pass with events", http.MethodPatch, standing, `{"currency": "EUR"}`,
+			"pass covers events: take them out before changing its currency"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			contentType := ""
+			if tt.body != "" {
+				contentType = "application/json"
+			}
+			checkProblem(t, sendIfMatch(t, router, tt.method, tt.path, `"1"`, contentType, tt.body), http.StatusConflict,
+				problemJSON(409, tt.want, tt.path))
+		})
+	}
+}

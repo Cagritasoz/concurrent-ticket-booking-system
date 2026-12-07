@@ -250,9 +250,8 @@ func checkPassTier(ctx context.Context, q *eventdb.Queries, pass eventdb.Pass, e
 
 // checkPassLayout returns ErrPassLayoutMismatch if the pass keeps one seat for all its events
 // (same_seat) and one of its other events is in another layout than ev. Layout copies (M1 step 11)
-// will count as the same layout. The pass is locked, so no other event joins it meanwhile; keeping
-// a covered event from moving to another layout is one of the rules of what passes block (M1 step
-// 9b).
+// will count as the same layout. The pass is locked, so no other event joins it meanwhile, and a
+// covered event can't move to another layout (EventService.Update: ErrEventInSameSeatPass).
 func checkPassLayout(ctx context.Context, q *eventdb.Queries, pass eventdb.Pass, ev eventdb.Event) error {
 	if pass.SeatSelection == nil || PassSeatSelection(*pass.SeatSelection) != SameSeat {
 		return nil

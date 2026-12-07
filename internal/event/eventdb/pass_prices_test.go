@@ -17,6 +17,9 @@ func TestPassPrices_CreateGetListUpdateAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePass: %v", err)
 	}
+	if has, err := q.PassHasPrices(t.Context(), pass.ID); err != nil || has {
+		t.Errorf("PassHasPrices before any: got %v, %v; want false", has, err)
+	}
 
 	adult, err := q.CreatePassPrice(t.Context(), eventdb.CreatePassPriceParams{PassID: pass.ID, Name: "Adult",
 		Description: new("Over 18."), PriceAmount: 130000, Visibility: "public"})
@@ -28,6 +31,9 @@ func TestPassPrices_CreateGetListUpdateAndDelete(t *testing.T) {
 	}
 	if got, err := q.GetPassPrice(t.Context(), adult.ID); err != nil || got.Name != "Adult" {
 		t.Errorf("GetPassPrice: got %+v, %v", got, err)
+	}
+	if has, err := q.PassHasPrices(t.Context(), pass.ID); err != nil || !has {
+		t.Errorf("PassHasPrices with one: got %v, %v; want true", has, err)
 	}
 
 	// The name is unique per pass, ignoring case: the constraint the service recognises.

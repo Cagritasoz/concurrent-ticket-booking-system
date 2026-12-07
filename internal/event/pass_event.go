@@ -27,6 +27,25 @@ var (
 	ErrEventCancelled = errors.New("event is cancelled")
 )
 
+// What passes block elsewhere. A pass's event, its tier and the pass's currency are held in place
+// by migration 15's foreign keys; these errors say so instead of a constraint's name. httpapi turns
+// them into 409 Conflict.
+var (
+	// ErrEventHasPasses: a pass covers the event, so it can't be deleted, leave its series or change
+	// its currency: the pass would lose a day, or sell it in another currency.
+	ErrEventHasPasses = errors.New("passes cover the event")
+	// ErrEventInSameSeatPass: a same_seat pass covers the event, so it can't move to another
+	// layout: the pass's seat is the same in every event.
+	ErrEventInSameSeatPass = errors.New("a same_seat pass covers the event")
+	// ErrTierInPass: a pass takes tickets from the tier, so it can't be deleted.
+	ErrTierInPass = errors.New("a pass takes tickets from the tier")
+	// ErrPassHasEvents: the pass covers events, which are sold in its currency, so the currency
+	// can't change.
+	ErrPassHasEvents = errors.New("pass covers events")
+	// ErrPassHasPrices: the pass's price options are amounts in its currency, so it can't change.
+	ErrPassHasPrices = errors.New("pass has prices")
+)
+
 // PassEvent is one event a pass covers and the tier of that event its ticket comes from: a 3-day
 // pass has three. It has no id of its own; the pass and the event name it.
 type PassEvent struct {

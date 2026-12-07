@@ -81,6 +81,24 @@ func (q *Queries) DeletePassEvent(ctx context.Context, arg DeletePassEventParams
 	return result.RowsAffected(), nil
 }
 
+const eventInSameSeatPass = `-- name: EventInSameSeatPass :one
+SELECT EXISTS (
+    SELECT 1 FROM pass_events pe
+    JOIN passes p ON p.id = pe.pass_id
+    WHERE pe.event_id = $1 AND p.seat_selection = 'same_seat'
+)
+`
+
+// EventInSameSeatPass reports whether a same_seat pass covers the event: its events keep one
+// layout. Run it with the event locked FOR UPDATE: a pass only gains an event with it locked FOR
+// SHARE, so the answer holds until the commit.
+func (q *Queries) EventInSameSeatPass(ctx context.Context, eventID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, eventInSameSeatPass, eventID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getEventForShare = `-- name: GetEventForShare :one
 SELECT id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at FROM events
 WHERE id = $1

@@ -64,3 +64,14 @@ RETURNING *;
 -- different.
 DELETE FROM pass_events
 WHERE pass_id = @pass_id AND event_id = @event_id AND version = @version;
+
+-- name: EventInSameSeatPass :one
+-- EventInSameSeatPass reports whether a same_seat pass covers the event: its events keep one
+-- layout. Run it with the event locked FOR UPDATE: a pass only gains an event with it locked FOR
+-- SHARE, so the answer holds until the commit.
+SELECT EXISTS (
+    SELECT 1 FROM pass_events pe
+    JOIN passes p ON p.id = pe.pass_id
+    WHERE pe.event_id = @event_id AND p.seat_selection = 'same_seat'
+);
+

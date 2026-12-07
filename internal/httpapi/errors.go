@@ -123,6 +123,16 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "a same_seat pass keeps one seat for every event: its events must be in one layout")
 	case errors.Is(err, event.ErrEventCancelled):
 		writeProblem(c, http.StatusConflict, "event is cancelled: a pass can't cover it")
+	case errors.Is(err, event.ErrEventHasPasses):
+		writeProblem(c, http.StatusConflict, "passes cover the event: take it out of them before deleting it or changing its series or currency")
+	case errors.Is(err, event.ErrEventInSameSeatPass):
+		writeProblem(c, http.StatusConflict, "a same_seat pass covers the event: its events stay in one layout, so take it out of the pass before moving it")
+	case errors.Is(err, event.ErrTierInPass):
+		writeProblem(c, http.StatusConflict, "a pass takes tickets from the tier: give the pass another tier, or take the event out of it, first")
+	case errors.Is(err, event.ErrPassHasPrices):
+		writeProblem(c, http.StatusConflict, "pass has prices: its currency can't change")
+	case errors.Is(err, event.ErrPassHasEvents):
+		writeProblem(c, http.StatusConflict, "pass covers events: take them out before changing its currency")
 	case errors.Is(err, event.ErrTicketTypeNameTaken):
 		writeProblem(c, http.StatusConflict, "another ticket type of this event already has this name")
 	case errors.Is(err, event.ErrTierPriceExists):

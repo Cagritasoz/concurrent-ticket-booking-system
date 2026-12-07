@@ -99,3 +99,40 @@ func TestGetEventForShare(t *testing.T) {
 		t.Errorf("unknown id: got %v, want pgx.ErrNoRows", err)
 	}
 }
+
+func TestEventInSameSeatPass(t *testing.T) {
+	pool := newPool(t)
+	q := eventdb.New(pool)
+	series := createSeries(t, q, "Season 2027")
+	layout := newLayout(t, q, newHall(t, pool), "Stadium")
+	params := eventIn(layout, "Match 1", 12)
+	params.SeriesID = &series.ID
+	match := createEvent(t, q, params)
+	tierParams := seatedTier(match.ID, "Season")
+	tierParams.SoldVia = "pass_only"
+	tier := createTier(t, q, tierParams)
+	check := func(when string, want bool) {
+		t.Helper()
+		if got, err := q.EventInSameSeatPass(t.Context(), match.ID); err != nil || got != want {
+			t.Errorf("%s: got %v, %v; want %v", when, got, err, want)
+		}
+	}
+	cover := func(selection string) {
+		t.Helper()
+		pass, err := q.CreatePass(t.Context(), eventdb.CreatePassParams{SeriesID: series.ID, Name: selection,
+			Kind: "seated", SeatSelection: &selection, Currency: "TRY"})
+		if err != nil {
+			t.Fatalf("CreatePass: %v", err)
+		}
+		if _, err := q.CreatePassEvent(t.Context(), eventdb.CreatePassEventParams{PassID: pass.ID, EventID: match.ID,
+			TierID: tier.ID, SeriesID: series.ID, Currency: "TRY", Kind: "seated", TierSoldVia: "pass_only"}); err != nil {
+			t.Fatalf("CreatePassEvent: %v", err)
+		}
+	}
+
+	check("no pass", false)
+	cover("per_event")
+	check("a per_event pass", false)
+	cover("same_seat")
+	check("a same_seat pass", true)
+}

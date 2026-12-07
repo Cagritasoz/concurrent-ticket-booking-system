@@ -50,3 +50,8 @@ RETURNING *;
 -- refers to it until bookings exist (M3).
 DELETE FROM pass_prices
 WHERE id = @id AND version = @version;
+
+-- name: PassHasPrices :one
+-- PassHasPrices reports whether the pass has a price option. Run it with the pass locked FOR
+-- UPDATE: an option is only added with it locked. pass_prices_pass_id_name_key finds the rows.
+SELECT EXISTS (SELECT 1 FROM pass_prices WHERE pass_id = @pass_id);

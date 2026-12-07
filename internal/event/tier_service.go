@@ -170,7 +170,14 @@ func (s *TierService) Delete(ctx context.Context, id uuid.UUID, version int) err
 		if _, err := q.DeleteTierTickets(ctx, id); err != nil {
 			return fmt.Errorf("delete tickets of tier %s: %w", id, err)
 		}
-		if _, err := q.DeleteTier(ctx, eventdb.DeleteTierParams{ID: id, Version: row.Version}); err != nil {
+		// pass_events_tier_id_fkey has no ON DELETE: a tier a pass takes tickets from stays. A pass
+		// only gains a tier with the event locked, and the event is locked here, so the key's answer
+		// is the current one.
+		_, err := q.DeleteTier(ctx, eventdb.DeleteTierParams{ID: id, Version: row.Version})
+		if postgres.IsForeignKeyViolation(err, "pass_events_tier_id_fkey") {
+			return ErrTierInPass
+		}
+		if err != nil {
 			return fmt.Errorf("delete tier %s: %w", id, err)
 		}
 		return nil // exactly one row: the tier is locked and its version was just checked

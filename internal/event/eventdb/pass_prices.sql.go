@@ -161,6 +161,19 @@ func (q *Queries) ListPassPrices(ctx context.Context, passID uuid.UUID) ([]PassP
 	return items, nil
 }
 
+const passHasPrices = `-- name: PassHasPrices :one
+SELECT EXISTS (SELECT 1 FROM pass_prices WHERE pass_id = $1)
+`
+
+// PassHasPrices reports whether the pass has a price option. Run it with the pass locked FOR
+// UPDATE: an option is only added with it locked. pass_prices_pass_id_name_key finds the rows.
+func (q *Queries) PassHasPrices(ctx context.Context, passID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, passHasPrices, passID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const updatePassPrice = `-- name: UpdatePassPrice :one
 UPDATE pass_prices SET
     name = $1,

@@ -703,7 +703,8 @@ oversell each other. `POST /series/{id}/passes` creates a draft:
   needs **`seat_selection`**: `same_seat`, one seat picked once for every event (a season ticket),
   or `per_event`, a seat in each event; a standing pass has none (400 if sent). Both are chosen at
   creation: in `PATCH` they are unknown fields (400). Delete the pass and create another instead.
-- **`currency`** is required, like an event's; the events a pass covers will need the same one.
+- **`currency`** is required, like an event's, and its events must be sold in it. It changes only
+  while the pass has no price options and covers no events (409, see "What passes block").
 - **`per_customer_limit`** (optional, at least 1) and **`on_sale_at`** (optional, RFC 3339, stored
   in UTC to the microsecond) are kept for booking (M3).
 - **`status`** is `draft` until the lifecycle (M1 step 10) announces or cancels a pass; the
@@ -760,6 +761,23 @@ no tickets of its own: booking it (M3) takes one ticket from each of these tiers
   (`FOR SHARE`), then the row: with the event locked, neither it nor its tiers can change until the
   commit, so the checks stay true. The database checks the same rules with migration 15's foreign
   keys.
+
+**What passes block.** A pass holds its events, their tiers and its own currency in place, so it
+never loses a day, sells a day in another currency, or splits a season seat across layouts:
+
+| What | Refused while | 409 |
+|---|---|---|
+| Deleting an event, moving it to another series or out of its series, changing its currency | a pass covers it | "passes cover the event: take it out of them before deleting it or changing its series or currency" |
+| Moving an event to another layout | a `same_seat` pass covers it (a `per_event` or standing pass doesn't hold the layout) | "a same_seat pass covers the event: its events stay in one layout, so take it out of the pass before moving it" |
+| Deleting a tier | a pass takes tickets from it | "a pass takes tickets from the tier: give the pass another tier, or take the event out of it, first" |
+| Changing a pass's currency | it has price options | "pass has prices: its currency can't change" |
+| Changing a pass's currency | it covers events | "pass covers events: take them out before changing its currency" |
+
+Most are refused by migration 15's foreign keys, recognised by name: Postgres checks with the rows
+locked, so a pass gaining the event or tier at the same moment can't slip past. No key covers the
+layout or the prices, so the service checks those with the event, or the pass, locked; a pass
+gains an event only with the event locked, and an option only with the pass locked. Changing a
+tier's `sold_via` to `single` is refused while a pass uses it (see "Ticket tiers").
 
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
@@ -832,6 +850,10 @@ application/problem+json`:
 | `409` | adding an event to a pass, or changing its tier, with a `single` tier | "tier is sold only as single tickets: make it pass_only or shared first" |
 | `409` | adding an event in another layout to a `same_seat` pass | "a same_seat pass keeps one seat for every event: its events must be in one layout" |
 | `409` | adding a cancelled event to a pass, or changing its tier there | "event is cancelled: a pass can't cover it" |
+| `409` | deleting an event a pass covers, moving it to another series or out of its series, or changing its currency | "passes cover the event: take it out of them before deleting it or changing its series or currency" |
+| `409` | moving an event a `same_seat` pass covers to another layout | "a same_seat pass covers the event: its events stay in one layout, so take it out of the pass before moving it" |
+| `409` | deleting a tier a pass takes tickets from | "a pass takes tickets from the tier: give the pass another tier, or take the event out of it, first" |
+| `409` | changing the currency of a pass with price options, or with events | "pass has prices: its currency can't change" / "pass covers events: take them out before changing its currency" |
 | `409` | creating or renaming a ticket type onto a name another type of the event has (ignoring case) | "another ticket type of this event already has this name" |
 | `409` | pricing a ticket type in a tier that already has a price for it | "this ticket type already has a price in this tier: change it instead" |
 | `409` | changing the currency of an event with prices | "event has prices: its currency can't change" |

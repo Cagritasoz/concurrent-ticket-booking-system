@@ -109,12 +109,28 @@ func (s *PassService) Update(ctx context.Context, id uuid.UUID, version int, cha
 		if err != nil {
 			return err
 		}
+		if in.Currency != row.Currency {
+			// The price options are amounts in the currency. They are only added with the pass
+			// locked, so none can be between this check and the commit, as for an event's prices.
+			hasPrices, err := q.PassHasPrices(ctx, id)
+			if err != nil {
+				return fmt.Errorf("check prices of pass %s: %w", id, err)
+			}
+			if hasPrices {
+				return ErrPassHasPrices
+			}
+		}
 		stored, err := q.UpdatePass(ctx, eventdb.UpdatePassParams{
 			ID: id, Version: row.Version, Name: in.Name, Description: in.Description,
 			Currency: in.Currency, PerCustomerLimit: in.limit(), OnSaleAt: in.OnSaleAt,
 		})
 		if postgres.IsUniqueViolation(err, "passes_series_id_name_key") {
 			return ErrPassNameTaken
+		}
+		if postgres.IsForeignKeyViolation(err, "pass_events_pass_id_fkey") {
+			// The events are sold in the pass's currency, and pass_events_pass_id_fkey holds it in
+			// place while it covers any. The pass is locked, so the answer is the current one.
+			return ErrPassHasEvents
 		}
 		if err != nil {
 			return fmt.Errorf("update pass %s: %w", id, err)

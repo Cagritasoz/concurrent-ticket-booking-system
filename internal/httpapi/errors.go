@@ -42,7 +42,7 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		errors.Is(err, event.ErrSeatNotFound), errors.Is(err, event.ErrSeatRowNotFound),
 		errors.Is(err, event.ErrEventNotFound), errors.Is(err, event.ErrSeriesNotFound),
 		errors.Is(err, event.ErrTierNotFound), errors.Is(err, event.ErrTicketTypeNotFound),
-		errors.Is(err, event.ErrTierPriceNotFound):
+		errors.Is(err, event.ErrTierPriceNotFound), errors.Is(err, event.ErrPassNotFound):
 		writeProblem(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, event.ErrVersionMismatch):
 		writeProblem(c, http.StatusPreconditionFailed, versionMismatchDetail)
@@ -104,6 +104,12 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "a pass uses the tier: it can't go back to single")
 	case errors.Is(err, event.ErrTierPassOnly):
 		writeProblem(c, http.StatusConflict, "tier is sold only through passes: the pass's price applies, it has none of its own")
+	case errors.Is(err, event.ErrPassNameTaken):
+		writeProblem(c, http.StatusConflict, "another pass of this series already has this name")
+	case errors.Is(err, event.ErrPassNotDraft):
+		writeProblem(c, http.StatusConflict, "pass is not a draft: once announced it changes through its lifecycle")
+	case errors.Is(err, event.ErrPassAnnounced):
+		writeProblem(c, http.StatusConflict, "pass is announced: cancel it instead")
 	case errors.Is(err, event.ErrTicketTypeNameTaken):
 		writeProblem(c, http.StatusConflict, "another ticket type of this event already has this name")
 	case errors.Is(err, event.ErrTierPriceExists):

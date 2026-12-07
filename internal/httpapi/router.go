@@ -25,7 +25,7 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	venues *event.VenueService, halls *event.HallService, layouts *event.LayoutService,
 	sections *event.SectionService, seats *event.SeatService, events *event.EventService,
 	series *event.SeriesService, tiers *event.TierService, ticketTypes *event.TicketTypeService,
-	prices *event.TierPriceService, tickets *event.TicketService) *gin.Engine {
+	prices *event.TierPriceService, tickets *event.TicketService, passes *event.PassService) *gin.Engine {
 	// gin.New() starts with no middleware. gin.Default() would add Gin's own logger and recovery,
 	// which write plain text to the console. We add our own so every log line goes through slog.
 	router := gin.New()
@@ -143,6 +143,13 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	admin.POST("/tiers/:id/seats/remove", ticketRoutes.removeSeats)
 	admin.PUT("/tiers/:id/places/:section_id", ticketRoutes.setPlaces)
 	admin.GET("/tiers/:id/places", ticketRoutes.listPlaces)
+
+	passRoutes := passHandler{service: passes, logger: logger}
+	admin.POST("/series/:id/passes", passRoutes.create)
+	admin.GET("/series/:id/passes", passRoutes.list)
+	admin.GET("/passes/:id", passRoutes.get)
+	admin.PATCH("/passes/:id", passRoutes.update)
+	admin.DELETE("/passes/:id", passRoutes.delete)
 
 	return router
 }

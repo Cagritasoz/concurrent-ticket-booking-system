@@ -11,7 +11,7 @@
 │   └── migrate/main.go              # migration command: up, down, version, force
 ├── internal/
 │   ├── config/                      # environment variables → typed Config + Validate()
-│   ├── event/                       # MODULE: venues, halls, layouts, sections, seats, events (drafts so far), series, tiers, ticket types, prices, seated and standing tickets
+│   ├── event/                       # MODULE: venues, halls, layouts, sections, seats, events (drafts so far), series, tiers, ticket types, prices, seated and standing tickets, passes
 │   │   ├── venue.go                 # Venue (the module's own type), VenueStatus, the venue errors, row → Venue
 │   │   ├── errors.go                # ErrVersionMismatch, shared by every versioned object of the module
 │   │   ├── venue_input.go           # VenueInput, its validation, ValidationError / FieldError
@@ -33,6 +33,8 @@
 │   │   ├── seat_service.go          # SeatService (Get, CreateRows in one statement, List a section's seats, Update, Delete, DeleteRow; every change needs a draft layout and a seated section, locked FOR SHARE with the tree above it)
 │   │   ├── series.go                # Series, SeriesInput and its validation, the series errors, row → Series
 │   │   ├── series_service.go        # SeriesService (Get, Create, List by name in keyset pages, Update, Delete an empty series)
+│   │   ├── pass.go                  # Pass, PassSeatSelection (same_seat, per_event), PassStatus (draft, announced, cancelled), PassInput and its validation (kind and seat selection fixed at creation), the pass errors, row → Pass
+│   │   ├── pass_service.go          # PassService (Get, Create in a series, List a series' passes by name, Update a draft, Delete a draft; changes lock the pass FOR UPDATE)
 │   │   ├── tier.go                  # Tier, TierKind (seated, standing), SoldAs (seat, section), SoldVia (single, pass_only, shared), TierInput and its validation, the tier errors, row → Tier
 │   │   ├── tier_service.go          # TierService (Get, Create, List an event's tiers, Update, Delete; every change locks the event FOR UPDATE before the tier and needs it not announced; a pass_only tier has no prices, a tier a pass uses stays sold through passes)
 │   │   ├── ticket_type.go           # TicketType, Visibility (public, admin), TicketTypeInput and its validation, the ticket type errors, row → TicketType
@@ -41,13 +43,13 @@
 │   │   ├── tier_price_service.go    # TierPriceService (Get, Create, List an event's price matrix, Update the amount, Delete; every change locks the event FOR UPDATE before the price and needs it not announced; a pass_only tier can't be priced)
 │   │   ├── ticket.go                # SeatSelection, AddedSeats, PlacesChange, TierPlaces, MaxTicketsPerRequest, the ticket errors (ErrTierNotSeated, ErrTierNotStanding, ErrSectionNotStanding, TooManyTicketsError, TooManyPlacesError, SeatsInOtherTiersError, OverCapacityError, SplitSectionsError; what tickets block: ErrSectionHasTickets, ErrSeatHasTickets, ErrEventHasTickets)
 │   │   ├── ticket_service.go        # TicketService (AddSeats: puts seats in a seated tier, one ticket per seat, in bulk, with the event locked FOR UPDATE and the layout FOR SHARE; RemoveSeats: deletes the selected seats' tickets of the tier; SetPlaces: sets a standing tier's places in a standing section within its capacity; ListPlaces; a tier sold as whole sections takes whole sections only, and a section sold whole never has tickets in another tier, checked after writing)
-│   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql, seats.sql, events.sql, series.sql, tiers.sql, ticket_types.sql, tier_prices.sql, tickets.sql
-│   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go, seats.sql.go, events.sql.go, series.sql.go, tiers.sql.go, ticket_types.sql.go, tier_prices.sql.go, tickets.sql.go) + hand-written tests
+│   │   ├── queries/                 # the SQL sqlc reads: venues.sql, halls.sql, layouts.sql, sections.sql, seats.sql, events.sql, series.sql, passes.sql, tiers.sql, ticket_types.sql, tier_prices.sql, tickets.sql
+│   │   └── eventdb/                 # sqlc-generated (db.go, models.go with one struct per table; venues.sql.go, halls.sql.go, layouts.sql.go, sections.sql.go, seats.sql.go, events.sql.go, series.sql.go, passes.sql.go, tiers.sql.go, ticket_types.sql.go, tier_prices.sql.go, tickets.sql.go) + hand-written tests
 │   ├── platform/
 │   │   ├── postgres/                # connection pool (pgxpool), Migrator (golang-migrate), WithTx, constraint error checks
 │   │   │   └── pgtest/              # a fresh database per test on a Testcontainers Postgres (or TEST_DATABASE_URL)
 │   │   └── telemetry/               # slog logger setup, request-ID context + log handler
-│   └── httpapi/                     # Gin router, middleware, health handlers, Readiness, venue handlers, hall handlers (halls.go), layout handlers (layouts.go), section handlers (sections.go), seat handlers (seats.go), event handlers (events.go), series handlers (series.go), tier handlers (tiers.go), ticket type handlers (ticket_types.go), price handlers (tier_prices.go), ticket handlers (tickets.go), limit and cursor parsing (paging.go), service error → HTTP status mapping for every handler (errors.go: writeServiceError), strict JSON decoding, JSON Merge Patch (patch.go), ETag and If-Match (etag.go), Problem Details errors
+│   └── httpapi/                     # Gin router, middleware, health handlers, Readiness, venue handlers, hall handlers (halls.go), layout handlers (layouts.go), section handlers (sections.go), seat handlers (seats.go), event handlers (events.go), series handlers (series.go), pass handlers (passes.go), tier handlers (tiers.go), ticket type handlers (ticket_types.go), price handlers (tier_prices.go), ticket handlers (tickets.go), limit and cursor parsing (paging.go), service error → HTTP status mapping for every handler (errors.go: writeServiceError), strict JSON decoding, JSON Merge Patch (patch.go), ETag and If-Match (etag.go), Problem Details errors
 ├── migrations/                      # SQL migrations (NNNNNN_name.up.sql / .down.sql), one per table, embedded by migrations.go
 ├── examples/                        # early learning code, not part of the app (see 09-examples.md)
 ├── docs/open/                       # this documentation

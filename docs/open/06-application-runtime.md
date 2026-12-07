@@ -178,6 +178,11 @@ Unknown routes get Gin's default `404 page not found`.
 | POST | `/api/v1/admin/tiers/{id}/seats/remove` | `200` with `{"removed": n}`, or `400` / `404` / `409` / `413` / `415` | **Take seats out of a seated tier**: deletes their tickets of this tier, until its event is announced. |
 | PUT | `/api/v1/admin/tiers/{id}/places/{section_id}` | `200` with `{"section_id", "places", "created", "deleted"}`, or `400` / `404` / `409` / `413` / `415` | **Set a standing tier's places** in a standing section: creates or deletes the difference, until its event is announced. No `If-Match`. |
 | GET | `/api/v1/admin/tiers/{id}/places` | `200` with `{"places": [...]}`, or `404` / `409` | **List a standing tier's places**, by section in the layout's order, each with the section's capacity. |
+| POST | `/api/v1/admin/series/{id}/passes` | `201` with the pass (a `draft`), its `ETag` and a `Location` header (`/api/v1/admin/passes/{pass id}`), or `400` / `404` / `409` / `413` / `415` | **Create a pass** of a series. |
+| GET | `/api/v1/admin/series/{id}/passes` | `200` with `{"passes": [...]}`, or `404` (no such series) | **List a series' passes**, of every status, by name, all at once. |
+| GET | `/api/v1/admin/passes/{id}` | `200` with the pass and its `ETag`, or `404` | **Read a pass**, of any status. |
+| PATCH | `/api/v1/admin/passes/{id}` | `200` with the changed pass and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a draft pass** (JSON Merge Patch). Needs `If-Match`. |
+| DELETE | `/api/v1/admin/passes/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a draft pass** with its prices and covered events. Needs `If-Match`. |
 
 ### Admin API
 
@@ -672,6 +677,34 @@ are only created with it locked. Deactivating a layout stays allowed while a dra
 in it, so a private draft can't block the venue; a section's capacity lowered below a draft's
 places is found when the event is announced (M1 step 10).
 
+**Passes** (M1 step 9b) are products of a series that grant one ticket in each of several of its
+events: a festival's 3-day pass, a season ticket. A pass has no inventory of its own: each of its
+tickets will come from a tier of a covered event (still to come in step 9b), so passes and single tickets can't
+oversell each other. `POST /series/{id}/passes` creates a draft:
+
+```json
+{"name": "Season ticket", "description": null, "kind": "seated", "seat_selection": "same_seat",
+ "currency": "TRY", "per_customer_limit": 4, "on_sale_at": "2027-06-01T10:00:00+03:00"}
+```
+
+- **`name`** is required (at most 100 characters) and unique in the series, ignoring case (409);
+  **`description`** is optional (at most 2,000).
+- **`kind`** (`seated` or `standing`) is the kind of the tiers its tickets come from. A seated pass
+  needs **`seat_selection`**: `same_seat`, one seat picked once for every event (a season ticket),
+  or `per_event`, a seat in each event; a standing pass has none (400 if sent). Both are chosen at
+  creation: in `PATCH` they are unknown fields (400). Delete the pass and create another instead.
+- **`currency`** is required, like an event's; the events a pass covers will need the same one.
+- **`per_customer_limit`** (optional, at least 1) and **`on_sale_at`** (optional, RFC 3339, stored
+  in UTC to the microsecond) are kept for booking (M3).
+- **`status`** is `draft` until the lifecycle (M1 step 10) announces or cancels a pass; the
+  response also has `announced_at` and `cancelled_at`, `null` until then. Only a draft is changed
+  (409 otherwise) or deleted (409: "cancel it instead"); the version is checked first, as for
+  events.
+- **`GET /series/{id}/passes`** lists every pass of the series, of every status, by name ignoring
+  case, all at once: `{"passes": [...]}`. An unknown series is a 404, not an empty list.
+- **Deleting a pass deletes its price options and covered events.** A series with passes can't be
+  deleted (409, see "Series").
+
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
 yet (the hall reservation's end when there is one, else the show's); drafts never count.
@@ -709,10 +742,11 @@ application/problem+json`:
 | `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
 | `404` | deleting a row the section has no seat in | "row not found in this section" |
 | `404` | no event has the id, or the id isn't a UUID (also for `/events/{id}/tiers`, `/events/{id}/ticket-types` and `/events/{id}/prices`) | "event not found" |
-| `404` | no series has the id, or the id isn't a UUID (also for `/series/{id}/events`) | "series not found" |
+| `404` | no series has the id, or the id isn't a UUID (also for `/series/{id}/events` and `/series/{id}/passes`) | "series not found" |
 | `404` | no tier has the id, or the id isn't a UUID (also for `POST /tiers/{id}/prices`) | "tier not found" |
 | `404` | no ticket type has the id, or the id isn't a UUID | "ticket type not found" |
 | `404` | the ticket type has no price in the tier, or either id isn't a UUID | "price not found" |
+| `404` | no pass has the id, or the id isn't a UUID | "pass not found" |
 | `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
 | `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
 | `409` | creating, renaming or restoring a hall onto a name another active hall of the venue has (ignoring case) | "another hall of this venue already has this name" |
@@ -731,6 +765,9 @@ application/problem+json`:
 | `409` | making a tier with prices `pass_only` | "tier has prices: delete them before selling it only through passes" |
 | `409` | making a tier a pass uses `single` | "a pass uses the tier: it can't go back to single" |
 | `409` | pricing a `pass_only` tier | "tier is sold only through passes: the pass's price applies, it has none of its own" |
+| `409` | creating or renaming a pass onto a name another pass of the series has (ignoring case) | "another pass of this series already has this name" |
+| `409` | changing a pass that isn't a draft | "pass is not a draft: once announced it changes through its lifecycle" |
+| `409` | deleting an announced or cancelled pass | "pass is announced: cancel it instead" |
 | `409` | creating or renaming a ticket type onto a name another type of the event has (ignoring case) | "another ticket type of this event already has this name" |
 | `409` | pricing a ticket type in a tier that already has a price for it | "this ticket type already has a price in this tier: change it instead" |
 | `409` | changing the currency of an event with prices | "event has prices: its currency can't change" |

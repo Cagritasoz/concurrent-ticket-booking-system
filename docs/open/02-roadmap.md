@@ -36,7 +36,7 @@
   event with tickets to another layout).
 - **In progress:** part 5 of M1 (step 9b, passes end to end), in five stops: tiers' `sold_via`,
   passes, pass prices, the events a pass covers, and what passes block elsewhere.
-- **Next:** passes (stop 2); tiers' `sold_via` is done.
+- **Next:** pass prices (stop 3); tiers' `sold_via` and passes are done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -517,6 +517,12 @@ standing section.
   UPDATE CASCADE`); a tier sold as whole sections must be `single` (400). Tests: each rule both
   ways, the cascade to `pass_events`, a tier switched to `pass_only` while a price waits for the
   lock, the endpoints, each checked by a mutation.
+  Passes of a series (`POST`/`GET /series/{id}/passes`, `GET`/`PATCH`/`DELETE /passes/{id}`): name
+  unique per series ignoring case (409, from the unique index by name), kind and a seated pass's
+  `seat_selection` fixed at creation, currency, an optional per-customer limit and `on_sale_at`;
+  only drafts change or are deleted (409), with the version checked first; the list is by name, all
+  at once, and an unknown series is a 404. Tests: the queries, every field rule, each refusal, ten
+  concurrent creates of one name with one winner, the endpoints, each checked by a mutation.
 
 ### Planned M1 endpoints
 

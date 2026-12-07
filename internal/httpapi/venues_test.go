@@ -48,7 +48,7 @@ func newVenueRouter(t *testing.T) (http.Handler, *pgxpool.Pool, *bytes.Buffer) {
 		event.NewEventService(pool), event.NewSeriesService(pool), event.NewTierService(pool),
 		event.NewTicketTypeService(pool), event.NewTierPriceService(pool),
 		event.NewTicketService(pool), event.NewPassService(pool),
-		event.NewPassPriceService(pool)), pool, &logs
+		event.NewPassPriceService(pool), event.NewPassEventService(pool)), pool, &logs
 }
 
 // insertVenue stores a venue with the generated query, so the read tests don't depend on POST.

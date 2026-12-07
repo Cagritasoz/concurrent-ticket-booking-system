@@ -188,6 +188,11 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/pass-prices/{id}` | `200` with the option and its `ETag`, or `404` | **Read a price option.** |
 | PATCH | `/api/v1/admin/pass-prices/{id}` | `200` with the changed option and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a price option** (JSON Merge Patch) of a draft pass. Needs `If-Match`. |
 | DELETE | `/api/v1/admin/pass-prices/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete a price option** of a draft pass. Needs `If-Match`. |
+| POST | `/api/v1/admin/passes/{id}/events` | `201` with the row, its `ETag` and a `Location` header (`/api/v1/admin/passes/{id}/events/{event id}`), or `400` / `404` / `409` / `413` / `415` | **Add an event to a draft pass**, with the tier its ticket comes from. |
+| GET | `/api/v1/admin/passes/{id}/events` | `200` with `{"events": [...]}`, or `404` (no such pass) | **List the events a pass covers** by start time, all at once. |
+| GET | `/api/v1/admin/passes/{id}/events/{event_id}` | `200` with the row and its `ETag`, or `404` | **Read an event of a pass.** |
+| PATCH | `/api/v1/admin/passes/{id}/events/{event_id}` | `200` with the changed row and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change the tier** a covered event's ticket comes from (JSON Merge Patch). Needs `If-Match`. |
+| DELETE | `/api/v1/admin/passes/{id}/events/{event_id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Take an event out of a draft pass.** Needs `If-Match`. |
 
 ### Admin API
 
@@ -731,6 +736,31 @@ Saturday's "Adult" are two rows). `POST /passes/{id}/prices` adds one:
   locks the pass first and then the option, like a tier price with its event, so the pass can't be
   announced before the change commits; announcing will need at least one option (M1 step 10).
 
+**The events a pass covers** (M1 step 9b) say, for each event, the tier its ticket comes from. A
+3-day pass covers Friday, Saturday and Sunday, each with that day's "3-day pass" tier. The pass has
+no tickets of its own: booking it (M3) takes one ticket from each of these tiers.
+`POST /passes/{id}/events` adds one:
+
+```json
+{"event_id": "<Friday>", "tier_id": "<Friday's 3-day pass tier>"}
+```
+
+- **The event** must be in the pass's series and its currency (400 on `event_id`), and not
+  cancelled (409). A pass covers each event once (409); to take its ticket from another tier,
+  change the tier.
+- **The tier** must be one of that event's (400 on `tier_id`), of the pass's kind (400), and sold
+  through passes: `pass_only` (a quota only passes take) or `shared` (a pool with single tickets).
+  A `single` tier is a 409: make it `pass_only` or `shared` first. Two passes may share a tier.
+- **A `same_seat` pass** keeps one seat for all its events, so they must all be in one layout
+  (409); a `per_event` pass and a standing pass may cover events anywhere.
+- **`GET /passes/{id}/events`** lists them by the events' start time: `{"events": [...]}`. One row
+  is `/passes/{id}/events/{event_id}`; `PATCH` changes only its `tier_id` (same rules), `DELETE`
+  takes the event out of the pass.
+- **They change while the pass is a draft** (409 after). Each change locks the pass, then the event
+  (`FOR SHARE`), then the row: with the event locked, neither it nor its tiers can change until the
+  commit, so the checks stay true. The database checks the same rules with migration 15's foreign
+  keys.
+
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
 yet (the hall reservation's end when there is one, else the show's); drafts never count.
@@ -772,7 +802,8 @@ application/problem+json`:
 | `404` | no tier has the id, or the id isn't a UUID (also for `POST /tiers/{id}/prices`) | "tier not found" |
 | `404` | no ticket type has the id, or the id isn't a UUID | "ticket type not found" |
 | `404` | the ticket type has no price in the tier, or either id isn't a UUID | "price not found" |
-| `404` | no pass has the id, or the id isn't a UUID (also for `/passes/{id}/prices`) | "pass not found" |
+| `404` | no pass has the id, or the id isn't a UUID (also for `/passes/{id}/prices` and `/passes/{id}/events`) | "pass not found" |
+| `404` | the pass doesn't cover the event, or either id isn't a UUID | "the pass doesn't cover this event" |
 | `404` | no price option of a pass has the id, or the id isn't a UUID | "pass price not found" |
 | `409` | changing or archiving an archived venue, or creating, changing, archiving or restoring a hall in one, or any change to a layout of one of its halls; restoring an active venue | "venue is archived: restore it first" / "venue is not archived" |
 | `409` | changing or archiving an archived hall, or creating or changing a layout in one; restoring an active one | "hall is archived: restore it first" / "hall is not archived" |
@@ -796,7 +827,11 @@ application/problem+json`:
 | `409` | changing a pass that isn't a draft | "pass is not a draft: once announced it changes through its lifecycle" |
 | `409` | deleting an announced or cancelled pass | "pass is announced: cancel it instead" |
 | `409` | creating or renaming a pass's price option onto a name another option of the pass has (ignoring case) | "another price of this pass already has this name" |
-| `409` | creating, changing or deleting a price option of an announced or cancelled pass | "pass has been announced: its prices and events can't change" |
+| `409` | creating, changing or deleting a price option or a covered event of an announced or cancelled pass | "pass has been announced: its prices and events can't change" |
+| `409` | adding an event a pass already covers | "the pass already covers this event: change its tier instead" |
+| `409` | adding an event to a pass, or changing its tier, with a `single` tier | "tier is sold only as single tickets: make it pass_only or shared first" |
+| `409` | adding an event in another layout to a `same_seat` pass | "a same_seat pass keeps one seat for every event: its events must be in one layout" |
+| `409` | adding a cancelled event to a pass, or changing its tier there | "event is cancelled: a pass can't cover it" |
 | `409` | creating or renaming a ticket type onto a name another type of the event has (ignoring case) | "another ticket type of this event already has this name" |
 | `409` | pricing a ticket type in a tier that already has a price for it | "this ticket type already has a price in this tier: change it instead" |
 | `409` | changing the currency of an event with prices | "event has prices: its currency can't change" |
@@ -825,7 +860,7 @@ application/problem+json`:
 
 The checks run in this order: the id (404), then `If-Match` (428 / 400), then the body (415, 413,
 400), then the service (404, 412, 409, 400; for a hall, a layout or a section, an archived
-parent's 409, for a section an active layout's, for a tier, ticket type or price an announced event's, and for a pass's price option an announced pass's, comes before the 412). A missing `location.latitude` or
+parent's 409, for a section an active layout's, for a tier, ticket type or price an announced event's, and for a pass's price option or covered event an announced pass's, comes before the 412). A missing `location.latitude` or
 `location.longitude` is checked in the handler, before the service, so it is reported on its
 own, before the other field problems. The `/healthz` and `/readyz` bodies, Gin's
 `404 page not found` for unknown routes and the recovery middleware's 500 don't use this format yet.

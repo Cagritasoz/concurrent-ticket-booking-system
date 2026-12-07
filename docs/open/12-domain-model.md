@@ -21,7 +21,7 @@ service built on it changes too. So the model fixes the grain of each core table
 | `ticket_tiers` | Where a ticket is, in one event (a price level) | Built |
 | `ticket_types` | Who a ticket is for, in one event (Adult, Student) | Built |
 | `tickets` | One admission unit of one event: one seat, or one standing place | Built |
-| `passes` | One product that grants a ticket in each of several events of a series | Built (migration 13); sold once bookings exist (M3) |
+| `passes` | One product that grants a ticket in each of several events of a series | Built (migration 13); managed in the admin API (M1 step 9b); sold once bookings exist (M3) |
 | `bookings` | One customer's order, which can span several events | Planned, M3 |
 | `booking_items` | One ticket in one booking, with what was paid for it | Planned, M3 |
 
@@ -134,7 +134,7 @@ Every tier says who sells its tickets, in **`ticket_tiers.sold_via`**:
 | `sold_via` | Sold | Prices | Can be a pass's tier |
 |---|---|---|---|
 | `single` (default) | On its own only | Its `tier_prices` | No |
-| `pass_only` | Only through passes: a **quota** that single tickets can't take, what most festivals do | None of its own; the pass's price applies | Yes |
+| `pass_only` | Only through passes: a **quota** that single tickets can't take, what most festivals do | None of its own; the pass's price applies (the service refuses a price on it, and making a priced tier `pass_only`) | Yes |
 | `shared` | Both: a **pool** that single tickets and passes compete for. Simple, but day tickets can sell out the pass | Its `tier_prices` for single tickets | Yes |
 
 The database keeps this straight: a `single` tier can't be put in `pass_events`, and a tier a pass
@@ -150,9 +150,9 @@ the series' page is where customers find the day tickets and the passes together
 
 | Table | One row is | Key columns and rules |
 |---|---|---|
-| `passes` (13) | A pass product | `series_id` (no ON DELETE: a series with passes can't be deleted); name, unique per series ignoring case; optional description; kind `seated` / `standing`; for a seated pass, `seat_selection` `same_seat` / `per_event` (see below); `currency`; optional per-customer limit (separate from the limits of its tiers and events); optional `on_sale_at`, independent of the events' sales times; status `draft` / `announced` / `cancelled` with matching `announced_at` / `cancelled_at` (an event's names, without the venue's steps); version |
-| `pass_prices` (14) | One price option of a pass | name ("Adult", "Student"), unique per pass ignoring case; optional description; price in minor units of the pass's currency; visibility `public` / `admin`; version. Deleted with the pass |
-| `pass_events` (15) | One event a pass covers, and the tier its ticket comes from there | Primary key `(pass_id, event_id)`, so one tier per event; two passes may share a tier. Copies the pass's series, currency and kind and the tier's `sold_via`, and three foreign keys keep them in line: `(pass_id, series_id, currency, kind)` → `passes`, `(event_id, series_id, currency)` → `events` (its `UNIQUE (id, series_id, currency)`), `(tier_id, event_id, kind, tier_sold_via)` → `ticket_tiers` (`ON UPDATE CASCADE`, so the copy follows a switch between `pass_only` and `shared`). So the event is in the pass's series and currency, and the tier is in that event, of the pass's kind and sold through passes. While a pass covers an event, the event can't be deleted, leave the series or change currency, the tier can't be deleted, and the pass can't change series, currency or kind. Deleted with the pass |
+| `passes` (13) | A pass product | `series_id` (no ON DELETE: a series with passes can't be deleted); name, unique per series ignoring case; optional description; kind `seated` / `standing`; for a seated pass, `seat_selection` `same_seat` / `per_event` (see below); `currency`; optional per-customer limit (separate from the limits of its tiers and events); optional `on_sale_at`, independent of the events' sales times; status `draft` / `announced` / `cancelled` with matching `announced_at` / `cancelled_at` (an event's names, without the venue's steps); version. The API fixes kind and `seat_selection` at creation, and changes or deletes only drafts |
+| `pass_prices` (14) | One price option of a pass | name ("Adult", "Student"), unique per pass ignoring case; optional description; price in minor units of the pass's currency; visibility `public` / `admin`; version. Deleted with the pass. The API changes them only while the pass is a draft |
+| `pass_events` (15) | One event a pass covers, and the tier its ticket comes from there | Primary key `(pass_id, event_id)`, so one tier per event; two passes may share a tier. Copies the pass's series, currency and kind and the tier's `sold_via`, and three foreign keys keep them in line: `(pass_id, series_id, currency, kind)` → `passes`, `(event_id, series_id, currency)` → `events` (its `UNIQUE (id, series_id, currency)`), `(tier_id, event_id, kind, tier_sold_via)` → `ticket_tiers` (`ON UPDATE CASCADE`, so the copy follows a switch between `pass_only` and `shared`). So the event is in the pass's series and currency, and the tier is in that event, of the pass's kind and sold through passes. While a pass covers an event, the event can't be deleted, leave the series or change currency, the tier can't be deleted, and the pass can't change series, currency or kind; the API answers each with a 409 (see "What passes block" in 06). Deleted with the pass. The API changes them only while the pass is a draft, and keeps a `same_seat` pass's events in one layout |
 
 ### Example: a 3-day festival
 

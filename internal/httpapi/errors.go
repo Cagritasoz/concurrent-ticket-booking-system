@@ -42,7 +42,8 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		errors.Is(err, event.ErrSeatNotFound), errors.Is(err, event.ErrSeatRowNotFound),
 		errors.Is(err, event.ErrEventNotFound), errors.Is(err, event.ErrSeriesNotFound),
 		errors.Is(err, event.ErrTierNotFound), errors.Is(err, event.ErrTicketTypeNotFound),
-		errors.Is(err, event.ErrTierPriceNotFound):
+		errors.Is(err, event.ErrTierPriceNotFound), errors.Is(err, event.ErrPassNotFound),
+		errors.Is(err, event.ErrPassPriceNotFound), errors.Is(err, event.ErrPassEventNotFound):
 		writeProblem(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, event.ErrVersionMismatch):
 		writeProblem(c, http.StatusPreconditionFailed, versionMismatchDetail)
@@ -98,6 +99,40 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "another tier of this event already has this name")
 	case errors.Is(err, event.ErrTierHasTickets):
 		writeProblem(c, http.StatusConflict, "tier has tickets: sold_as can't change")
+	case errors.Is(err, event.ErrTierHasPrices):
+		writeProblem(c, http.StatusConflict, "tier has prices: delete them before selling it only through passes")
+	case errors.Is(err, event.ErrTierUsedByPass):
+		writeProblem(c, http.StatusConflict, "a pass uses the tier: it can't go back to single")
+	case errors.Is(err, event.ErrTierPassOnly):
+		writeProblem(c, http.StatusConflict, "tier is sold only through passes: the pass's price applies, it has none of its own")
+	case errors.Is(err, event.ErrPassNameTaken):
+		writeProblem(c, http.StatusConflict, "another pass of this series already has this name")
+	case errors.Is(err, event.ErrPassNotDraft):
+		writeProblem(c, http.StatusConflict, "pass is not a draft: once announced it changes through its lifecycle")
+	case errors.Is(err, event.ErrPassAnnounced):
+		writeProblem(c, http.StatusConflict, "pass is announced: cancel it instead")
+	case errors.Is(err, event.ErrPassSetupLocked):
+		writeProblem(c, http.StatusConflict, "pass has been announced: its prices and events can't change")
+	case errors.Is(err, event.ErrPassPriceNameTaken):
+		writeProblem(c, http.StatusConflict, "another price of this pass already has this name")
+	case errors.Is(err, event.ErrPassCoversEvent):
+		writeProblem(c, http.StatusConflict, "the pass already covers this event: change its tier instead")
+	case errors.Is(err, event.ErrTierNotSoldViaPasses):
+		writeProblem(c, http.StatusConflict, "tier is sold only as single tickets: make it pass_only or shared first")
+	case errors.Is(err, event.ErrPassLayoutMismatch):
+		writeProblem(c, http.StatusConflict, "a same_seat pass keeps one seat for every event: its events must be in one layout")
+	case errors.Is(err, event.ErrEventCancelled):
+		writeProblem(c, http.StatusConflict, "event is cancelled: a pass can't cover it")
+	case errors.Is(err, event.ErrEventHasPasses):
+		writeProblem(c, http.StatusConflict, "passes cover the event: take it out of them before deleting it or changing its series or currency")
+	case errors.Is(err, event.ErrEventInSameSeatPass):
+		writeProblem(c, http.StatusConflict, "a same_seat pass covers the event: its events stay in one layout, so take it out of the pass before moving it")
+	case errors.Is(err, event.ErrTierInPass):
+		writeProblem(c, http.StatusConflict, "a pass takes tickets from the tier: give the pass another tier, or take the event out of it, first")
+	case errors.Is(err, event.ErrPassHasPrices):
+		writeProblem(c, http.StatusConflict, "pass has prices: its currency can't change")
+	case errors.Is(err, event.ErrPassHasEvents):
+		writeProblem(c, http.StatusConflict, "pass covers events: take them out before changing its currency")
 	case errors.Is(err, event.ErrTicketTypeNameTaken):
 		writeProblem(c, http.StatusConflict, "another ticket type of this event already has this name")
 	case errors.Is(err, event.ErrTierPriceExists):

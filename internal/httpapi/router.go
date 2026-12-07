@@ -25,7 +25,8 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	venues *event.VenueService, halls *event.HallService, layouts *event.LayoutService,
 	sections *event.SectionService, seats *event.SeatService, events *event.EventService,
 	series *event.SeriesService, tiers *event.TierService, ticketTypes *event.TicketTypeService,
-	prices *event.TierPriceService, tickets *event.TicketService) *gin.Engine {
+	prices *event.TierPriceService, tickets *event.TicketService, passes *event.PassService,
+	passPrices *event.PassPriceService, passEvents *event.PassEventService) *gin.Engine {
 	// gin.New() starts with no middleware. gin.Default() would add Gin's own logger and recovery,
 	// which write plain text to the console. We add our own so every log line goes through slog.
 	router := gin.New()
@@ -143,6 +144,27 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	admin.POST("/tiers/:id/seats/remove", ticketRoutes.removeSeats)
 	admin.PUT("/tiers/:id/places/:section_id", ticketRoutes.setPlaces)
 	admin.GET("/tiers/:id/places", ticketRoutes.listPlaces)
+
+	passRoutes := passHandler{service: passes, logger: logger}
+	admin.POST("/series/:id/passes", passRoutes.create)
+	admin.GET("/series/:id/passes", passRoutes.list)
+	admin.GET("/passes/:id", passRoutes.get)
+	admin.PATCH("/passes/:id", passRoutes.update)
+	admin.DELETE("/passes/:id", passRoutes.delete)
+
+	passPriceRoutes := passPriceHandler{service: passPrices, logger: logger}
+	admin.POST("/passes/:id/prices", passPriceRoutes.create)
+	admin.GET("/passes/:id/prices", passPriceRoutes.list)
+	admin.GET("/pass-prices/:id", passPriceRoutes.get)
+	admin.PATCH("/pass-prices/:id", passPriceRoutes.update)
+	admin.DELETE("/pass-prices/:id", passPriceRoutes.delete)
+
+	passEventRoutes := passEventHandler{service: passEvents, logger: logger}
+	admin.POST("/passes/:id/events", passEventRoutes.create)
+	admin.GET("/passes/:id/events", passEventRoutes.list)
+	admin.GET("/passes/:id/events/:event_id", passEventRoutes.get)
+	admin.PATCH("/passes/:id/events/:event_id", passEventRoutes.update)
+	admin.DELETE("/passes/:id/events/:event_id", passEventRoutes.delete)
 
 	return router
 }

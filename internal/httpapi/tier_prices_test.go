@@ -196,3 +196,36 @@ func TestTierPrices_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		t.Errorf("the error isn't logged:\n%s", logs.String())
 	}
 }
+
+func TestTiers_SoldViaConflicts(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	s := newPriceSetup(t, router, pool)
+	tier := tiersPath + "/" + s.tierID
+	price := postPrice(t, router, s.tierPricesURL, s.adultID, 50000)
+
+	// A tier with prices can't be sold only through passes.
+	checkProblem(t, patch(t, router, tier, `"1"`, `{"sold_via": "pass_only"}`), http.StatusConflict,
+		problemJSON(409, "tier has prices: delete them before selling it only through passes", tier))
+	if rec := sendIfMatch(t, router, http.MethodDelete, price, `"1"`, "", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete price: got %d\n%s", rec.Code, rec.Body)
+	}
+	if rec := patch(t, router, tier, `"1"`, `{"sold_via": "pass_only"}`); rec.Code != http.StatusOK {
+		t.Fatalf("pass_only: got %d\n%s", rec.Code, rec.Body)
+	}
+	// And a pass_only tier can't be priced.
+	checkProblem(t, post(t, router, s.tierPricesURL, "application/json", fmt.Sprintf(`{"ticket_type_id": %q, "amount": 1}`, s.adultID)),
+		http.StatusConflict, problemJSON(409, "tier is sold only through passes: the pass's price applies, it has none of its own", s.tierPricesURL))
+
+	// A pass uses the tier (plain SQL until passes are built): it can't go back to single.
+	if _, err := pool.Exec(t.Context(), `
+		WITH s AS (INSERT INTO event_series (name) VALUES ('Duman 2027') RETURNING id),
+		     e AS (UPDATE events SET series_id = (SELECT id FROM s) WHERE id = $1 RETURNING series_id, currency),
+		     pass AS (INSERT INTO passes (series_id, name, kind, currency)
+		              SELECT series_id, 'Tour pass', 'standing', currency FROM e RETURNING id, series_id, currency)
+		INSERT INTO pass_events (pass_id, event_id, tier_id, series_id, currency, kind, tier_sold_via)
+		SELECT pass.id, $1, $2, pass.series_id, pass.currency, 'standing', 'pass_only' FROM pass`, s.eventID, s.tierID); err != nil {
+		t.Fatalf("insert a pass: %v", err)
+	}
+	checkProblem(t, patch(t, router, tier, `"2"`, `{"sold_via": "single"}`), http.StatusConflict,
+		problemJSON(409, "a pass uses the tier: it can't go back to single", tier))
+}

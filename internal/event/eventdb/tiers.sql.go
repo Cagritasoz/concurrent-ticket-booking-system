@@ -12,8 +12,8 @@ import (
 )
 
 const createTier = `-- name: CreateTier :one
-INSERT INTO ticket_tiers (event_id, name, description, kind, per_customer_limit, sold_as)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO ticket_tiers (event_id, name, description, kind, per_customer_limit, sold_as, sold_via)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id, event_id, name, description, kind, per_customer_limit, sold_as, sold_via, version, created_at, updated_at
 `
 
@@ -24,12 +24,14 @@ type CreateTierParams struct {
 	Kind             string
 	PerCustomerLimit *int32
 	SoldAs           string
+	SoldVia          string
 }
 
-// CreateTier inserts a ticket tier of an event and returns it. Postgres fills in id, sold_via
-// (single, until passes can be created), version (1), created_at and updated_at. A name another
-// tier of the event uses (ignoring case) breaks ticket_tiers_event_id_name_key, and an unknown
-// event ticket_tiers_event_id_fkey; the caller recognizes each by name. Run it after
+// CreateTier inserts a ticket tier of an event and returns it. Postgres fills in id, version (1),
+// created_at and updated_at. A name another tier of the event uses (ignoring case) breaks
+// ticket_tiers_event_id_name_key, and an unknown event ticket_tiers_event_id_fkey; the caller
+// recognizes each by name. A tier sold as whole sections and through passes breaks
+// ticket_tiers_section_sold_alone (the service checks it first). Run it after
 // GetEventForUpdate in the same transaction, which checks the event isn't announced and keeps it
 // so until the commit.
 func (q *Queries) CreateTier(ctx context.Context, arg CreateTierParams) (TicketTier, error) {
@@ -40,6 +42,7 @@ func (q *Queries) CreateTier(ctx context.Context, arg CreateTierParams) (TicketT
 		arg.Kind,
 		arg.PerCustomerLimit,
 		arg.SoldAs,
+		arg.SoldVia,
 	)
 	var i TicketTier
 	err := row.Scan(
@@ -175,6 +178,22 @@ func (q *Queries) ListTiers(ctx context.Context, eventID uuid.UUID) ([]TicketTie
 	return items, nil
 }
 
+const tierHasPrices = `-- name: TierHasPrices :one
+SELECT EXISTS (
+    SELECT 1 FROM tier_prices WHERE tier_id = $1
+)
+`
+
+// TierHasPrices reports whether the tier has any price. A tier sold only through passes has none,
+// since the pass's price applies. Its event must be locked (FOR UPDATE), so that no price can be
+// created between this check and the change it is for. tier_prices_pkey finds them.
+func (q *Queries) TierHasPrices(ctx context.Context, tierID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, tierHasPrices, tierID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const tierHasTickets = `-- name: TierHasTickets :one
 SELECT EXISTS (
     SELECT 1 FROM tickets WHERE tier_id = $1
@@ -197,9 +216,10 @@ UPDATE ticket_tiers SET
     description = $2,
     per_customer_limit = $3,
     sold_as = $4,
+    sold_via = $5,
     version = version + 1,
     updated_at = now()
-WHERE id = $5 AND version = $6
+WHERE id = $6 AND version = $7
 RETURNING id, event_id, name, description, kind, per_customer_limit, sold_as, sold_via, version, created_at, updated_at
 `
 
@@ -208,6 +228,7 @@ type UpdateTierParams struct {
 	Description      *string
 	PerCustomerLimit *int32
 	SoldAs           string
+	SoldVia          string
 	ID               uuid.UUID
 	Version          int32
 }
@@ -215,6 +236,9 @@ type UpdateTierParams struct {
 // UpdateTier replaces every changeable column of a tier and adds 1 to its version, if the tier
 // still has the version the change was based on (compare and set). Its event and kind never
 // change. sold_as may only change while the tier has no tickets: check TierHasTickets first.
+// sold_via may become pass_only only while the tier has no prices: check TierHasPrices first.
+// sold_via set to single while a pass uses the tier breaks pass_events_tier_sold_via_check: the
+// new value cascades to the pass's pass_events row (ON UPDATE CASCADE), whose CHECK refuses it.
 // pgx.ErrNoRows means no row matched: no tier has this id, or its version is different. Run it
 // after GetTierForUpdate in the same transaction, which tells those cases apart. A name another
 // tier of the event uses breaks ticket_tiers_event_id_name_key.
@@ -224,6 +248,7 @@ func (q *Queries) UpdateTier(ctx context.Context, arg UpdateTierParams) (TicketT
 		arg.Description,
 		arg.PerCustomerLimit,
 		arg.SoldAs,
+		arg.SoldVia,
 		arg.ID,
 		arg.Version,
 	)

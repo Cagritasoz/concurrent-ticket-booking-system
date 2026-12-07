@@ -60,6 +60,26 @@ func (e *SeatsInOtherTiersError) Error() string {
 	return fmt.Sprintf("%d seats are in other tiers: %s%s", e.Total, strings.Join(e.Seats, ", "), more)
 }
 
+// Tiers sold as whole sections (SoldAsSection: boxes, tables) are given, and give back, whole
+// sections only, and a section sold whole has all its tickets of the event in that one tier.
+
+// SplitSectionsError: after the change, a section sold whole would share its tickets with
+// another tier (a seat tier took a seat of a table, or a table tier took a section other tiers
+// have seats or places in). Nothing was changed. httpapi turns it into 409 Conflict.
+type SplitSectionsError struct {
+	Sections []string // the first few, e.g. "Table 7 (Gala table, Stalls)", in the layout's order
+	Total    int      // how many there are in all
+}
+
+func (e *SplitSectionsError) Error() string {
+	more := ""
+	if e.Total > len(e.Sections) {
+		more = fmt.Sprintf(" and %d more", e.Total-len(e.Sections))
+	}
+	return fmt.Sprintf("a section sold whole can't be shared with another tier: %s%s",
+		strings.Join(e.Sections, ", "), more)
+}
+
 // maxNamedIDs is how many unusable ids a field error names.
 const maxNamedIDs = 10
 

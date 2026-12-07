@@ -522,8 +522,9 @@ several sections and a section can be split between tiers.
 ```
 
 - **`kind`** (`seated` or `standing`) is fixed at creation: in PATCH it is an unknown field.
-- **`sold_as`** is `seat` (the default) or `section` (boxes and tables, sold whole). It changes only
-  while the tier has no tickets (409). In PATCH, `null` is refused rather than meaning the default.
+- **`sold_as`** is `seat` (the default) or `section` (boxes and tables, sold whole: see "Tiers sold
+  as whole sections" below). It changes only while the tier has no tickets (409). In PATCH, `null`
+  is refused rather than meaning the default.
 - **`sold_via` isn't in the API** until passes exist: every tier sells single tickets.
 - **Names** (up to 100 characters) are unique in the event, ignoring case.
 - **Tiers change until the event is announced** (draft, submitted or confirmed); from then on, and
@@ -628,6 +629,23 @@ in order, and two tiers asking for the last places at once can't both get them. 
 section's capacity: `{"places": [{"section_id": "…", "section_name": "Floor", "capacity": 500,
 "places": 300}]}`.
 
+**Tiers sold as whole sections** (`"sold_as": "section"`: boxes, tables, a standing box for 10)
+use the same endpoints, with two more rules. Booking a whole section comes in M3.
+
+- **A seated one is given, and gives back, whole sections only:** `section_ids`, never `seat_ids`
+  (400 on `seat_ids`, adding or removing). Removing a single seat would leave a seat of the table
+  free for another tier.
+- **A section sold whole isn't shared with another tier.** After writing, and before the commit,
+  the request checks the sections it touched: a section with tickets in two tiers, one of them
+  sold as whole sections, refuses the whole request (409, naming up to 10, each with its tiers).
+  So a seat tier can't take one seat of a box, even with `"move": true`, nor a seat added to the
+  box later that has no ticket yet; but it can take the whole box with `section_ids` and `"move":
+  true`, which then is no longer sold whole. In a standing section, a tier sold whole and another
+  tier can't both have places. Only the event's own tickets count: another event in the same
+  layout can sell the box per seat.
+- **`sold_as` is read again once the event is locked:** it can change while the tier has no
+  tickets, so a tier switched to `section` while the request waited refuses single seats.
+
 **Events and the venue tree.** Once an event is in a layout, it limits what can happen to the
 layout, its hall and its venue. "Upcoming" means submitted, confirmed or announced and not over
 yet (the hall reservation's end when there is one, else the show's); drafts never count.
@@ -692,6 +710,7 @@ application/problem+json`:
 | `409` | setting places of a tier in a seated section | "section is seated: it has seats, not places" |
 | `409` | setting places over the section's capacity, counting the event's other tiers | "Floor holds 500: other tiers have 300 places in it, so this tier can have at most 200" |
 | `409` | putting seats in a tier when some are in another tier of the event, without `"move": true` | "N seats are in other tiers: Block 101 A-1 (Stalls), …: send "move": true to move them to this tier", naming up to 10 |
+| `409` | putting seats or places in a tier so that a section sold whole would have tickets in another tier too | "a section sold whole can't be shared with another tier: Block 101 (Boxes, VIP), …", naming up to 10 |
 | `409` | putting seats in a tier when the event's layout isn't active (or its hall or venue is archived) | "layout is not active" / "layout is archived: restore it first" / … |
 | `409` | creating, changing or deleting a tier, ticket type, price or ticket of an announced or cancelled event | "event has been announced: its tiers, ticket types, prices and tickets can't change" |
 | `409` | deleting a venue, hall or layout any event is in | "events are in it: archive it instead, or delete its draft events first" |

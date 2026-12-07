@@ -377,6 +377,67 @@ func (q *Queries) ListSelectedSeatsInOtherTiers(ctx context.Context, arg ListSel
 	return items, nil
 }
 
+const listSplitSections = `-- name: ListSplitSections :many
+SELECT sec.name AS section_name,
+       array_agg(DISTINCT tt.name ORDER BY tt.name)::text[] AS tier_names,
+       count(*) OVER () AS total
+FROM tickets t
+JOIN sections sec ON sec.id = t.section_id
+JOIN ticket_tiers tt ON tt.id = t.tier_id
+WHERE t.event_id = $1
+  AND (t.section_id = ANY($2::uuid[])
+       OR t.section_id IN (SELECT s.section_id FROM seats s WHERE s.id = ANY($3::uuid[])))
+GROUP BY sec.id
+HAVING count(DISTINCT t.tier_id) > 1 AND bool_or(tt.sold_as = 'section')
+ORDER BY sec.position, sec.name
+LIMIT $4::integer
+`
+
+type ListSplitSectionsParams struct {
+	EventID    uuid.UUID
+	SectionIds []uuid.UUID
+	SeatIds    []uuid.UUID
+	MaxRows    int32
+}
+
+type ListSplitSectionsRow struct {
+	SectionName string
+	TierNames   []string
+	Total       int64
+}
+
+// ListSplitSections returns the first max_rows sections, among the requested ones and those of
+// the requested seats, whose tickets in the event are in more than one tier while one of those
+// tiers is sold as whole sections (sold_as = 'section'), in the layout's order, each with the
+// names of its tiers and with total, the number of all of them. A table sold whole has all its
+// tickets in that one tier, which no CHECK can say, since it is about many rows: the service runs
+// this after writing, with the event locked, and an answer that isn't empty rolls everything
+// back. tickets_section_id_event_id_idx finds the sections' tickets.
+func (q *Queries) ListSplitSections(ctx context.Context, arg ListSplitSectionsParams) ([]ListSplitSectionsRow, error) {
+	rows, err := q.db.Query(ctx, listSplitSections,
+		arg.EventID,
+		arg.SectionIds,
+		arg.SeatIds,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSplitSectionsRow{}
+	for rows.Next() {
+		var i ListSplitSectionsRow
+		if err := rows.Scan(&i.SectionName, &i.TierNames, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTierPlaces = `-- name: ListTierPlaces :many
 SELECT sec.id AS section_id, sec.name AS section_name, sec.capacity::integer AS capacity,
        count(*) AS places

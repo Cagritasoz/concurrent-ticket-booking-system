@@ -31,7 +31,7 @@
   service and endpoints (draft events), the rules events bring to the venue tree, and series.
 - **In progress:** part 4 of M1 (step 9), in six stops: tiers, ticket types, prices, seated tickets,
   standing tickets and tiers sold as whole sections, and what tickets block elsewhere.
-- **Next:** tiers sold as whole sections (the rest of stop 5), then what tickets block elsewhere; tiers, ticket types, prices, seated tickets and standing places are done.
+- **Next:** what tickets block elsewhere (stop 6); tiers, ticket types, prices, seated tickets, standing places and tiers sold as whole sections are done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -491,6 +491,13 @@ standing section.
   lock; raising needs an active layout; at most 50,000 places per request. Tests: every query and
   foreign key, every rule and refusal, two tiers racing for the last places, a capacity changed
   while a request waits, a tier deleted meanwhile, both endpoints, each checked by a mutation.
+  Tiers sold as whole sections: `ListSplitSections`, run after every write that adds seats or
+  places, with the event locked, so a section sold whole never has tickets in another tier (a
+  409 that rolls the request back); such a tier takes and gives back `section_ids` only (400 on
+  `seat_ids`); `sold_as` is read again under the event's lock. No new endpoint. Tests: single
+  seats refused, a box never split (a moved seat, a seat with no ticket yet, either tier first),
+  the whole box taken with move, another event's tickets not counted, standing boxes, `sold_as`
+  changed while a request waits, the endpoints, each checked by a mutation.
 
 ### Planned M1 endpoints
 

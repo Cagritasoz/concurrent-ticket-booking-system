@@ -86,6 +86,28 @@ DELETE FROM tickets t
 WHERE t.event_id = @event_id AND t.tier_id = @tier_id AND t.kind = 'seated'
   AND (t.section_id = ANY(@section_ids::uuid[]) OR t.seat_id = ANY(@seat_ids::uuid[]));
 
+-- name: ListSplitSections :many
+-- ListSplitSections returns the first max_rows sections, among the requested ones and those of
+-- the requested seats, whose tickets in the event are in more than one tier while one of those
+-- tiers is sold as whole sections (sold_as = 'section'), in the layout's order, each with the
+-- names of its tiers and with total, the number of all of them. A table sold whole has all its
+-- tickets in that one tier, which no CHECK can say, since it is about many rows: the service runs
+-- this after writing, with the event locked, and an answer that isn't empty rolls everything
+-- back. tickets_section_id_event_id_idx finds the sections' tickets.
+SELECT sec.name AS section_name,
+       array_agg(DISTINCT tt.name ORDER BY tt.name)::text[] AS tier_names,
+    count(*) OVER () AS total
+FROM tickets t
+         JOIN sections sec ON sec.id = t.section_id
+         JOIN ticket_tiers tt ON tt.id = t.tier_id
+WHERE t.event_id = @event_id
+  AND (t.section_id = ANY(@section_ids::uuid[])
+    OR t.section_id IN (SELECT s.section_id FROM seats s WHERE s.id = ANY(@seat_ids::uuid[])))
+GROUP BY sec.id
+HAVING count(DISTINCT t.tier_id) > 1 AND bool_or(tt.sold_as = 'section')
+ORDER BY sec.position, sec.name
+    LIMIT sqlc.arg(max_rows)::integer;
+
 -- name: DeleteTierTickets :execrows
 -- DeleteTierTickets deletes every ticket of the tier, before the tier itself: tickets have no
 -- ON DELETE, so a tier with tickets can't be deleted otherwise. tickets_tier_id_status_idx finds

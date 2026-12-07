@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -34,13 +35,15 @@ func NewTicketService(pool *pgxpool.Pool) *TicketService {
 // AddSeats puts the selected seats of the event's layout in the seated tier: one ticket per seat
 // that has none yet. A seat already in this tier is left as it is, so a repeated request changes
 // nothing. A seat in another tier is a conflict, unless move is true: then its ticket moves to
-// this tier.
+// this tier. A tier sold as whole sections is given whole sections only (SectionIDs), and a
+// section it has can't be shared with another tier, even with move, unless that tier takes the
+// whole section.
 //
 // It fails, changing nothing, with ErrTierNotFound, ErrTicketSetupLocked (the event is or was
 // announced), ErrTierNotSeated, ErrLayoutNotActive or ErrLayoutArchived (the event's layout, or
-// ErrHallArchived / ErrVenueArchived above it), a *ValidationError (nothing selected, or ids
-// that aren't seated sections or seats of the layout), a *TooManyTicketsError or a
-// *SeatsInOtherTiersError.
+// ErrHallArchived / ErrVenueArchived above it), a *ValidationError (nothing selected, ids that
+// aren't seated sections or seats of the layout, or single seats for a tier sold as whole
+// sections), a *TooManyTicketsError, a *SeatsInOtherTiersError or a *SplitSectionsError.
 func (s *TicketService) AddSeats(ctx context.Context, tierID uuid.UUID, sel SeatSelection, move bool) (AddedSeats, error) {
 	sel, err := sel.normalized()
 	if err != nil {
@@ -51,9 +54,13 @@ func (s *TicketService) AddSeats(ctx context.Context, tierID uuid.UUID, sel Seat
 	err = postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
 
-		// 1-2. The seated tier, and its event locked.
-		ev, err := lockTier(ctx, q, tierID, TierSeated)
+		// 1-2. The seated tier, and its event locked. A tier sold as whole sections takes no
+		// single seats.
+		ev, tier, err := lockTier(ctx, q, tierID, TierSeated)
 		if err != nil {
+			return err
+		}
+		if err := checkWholeSections(tier, sel); err != nil {
 			return err
 		}
 
@@ -89,7 +96,10 @@ func (s *TicketService) AddSeats(ctx context.Context, tierID uuid.UUID, sel Seat
 			return fmt.Errorf("create tickets in tier %s: %w", tierID, err)
 		}
 		added.Created = int(created)
-		return nil
+
+		// 8. No section sold whole is now shared with another tier: a seat tier taking a seat of a
+		// table, even with move, would split it. Checked after writing, so it sees the result.
+		return checkNoSplitSections(ctx, q, ev.ID, sel)
 	})
 	if err != nil {
 		return AddedSeats{}, err
@@ -103,11 +113,13 @@ func (s *TicketService) AddSeats(ctx context.Context, tierID uuid.UUID, sel Seat
 // can go; after it, taking seats out of sale kills their tickets instead (M1 step 11).
 //
 // The layout doesn't need to be active: removing tickets only takes seats away, and it is how a
-// draft event's seats are freed before the layout is changed.
+// draft event's seats are freed before the layout is changed. A tier sold as whole sections gives
+// back whole sections only, so none of its sections is left with a free seat another tier could
+// take.
 //
 // It fails, changing nothing, with ErrTierNotFound, ErrTicketSetupLocked, ErrTierNotSeated, a
-// *ValidationError (nothing selected, or ids that aren't seated sections or seats of the layout)
-// or a *TooManyTicketsError.
+// *ValidationError (nothing selected, ids that aren't seated sections or seats of the layout, or
+// single seats for a tier sold as whole sections) or a *TooManyTicketsError.
 func (s *TicketService) RemoveSeats(ctx context.Context, tierID uuid.UUID, sel SeatSelection) (int, error) {
 	sel, err := sel.normalized()
 	if err != nil {
@@ -117,8 +129,11 @@ func (s *TicketService) RemoveSeats(ctx context.Context, tierID uuid.UUID, sel S
 	var removed int64
 	err = postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		ev, err := lockTier(ctx, q, tierID, TierSeated)
+		ev, tier, err := lockTier(ctx, q, tierID, TierSeated)
 		if err != nil {
+			return err
+		}
+		if err := checkWholeSections(tier, sel); err != nil {
 			return err
 		}
 		if err := checkSelection(ctx, q, ev.LayoutID, sel); err != nil {
@@ -155,42 +170,79 @@ func (sel SeatSelection) normalized() (SeatSelection, error) {
 }
 
 // lockTier finds the tier, which must be of the kind, and locks its event (FOR UPDATE, through
-// lockTicketSetup), returning the event: from then until the commit, nobody else changes the
-// event's tickets, tiers or status. It fails with ErrTierNotFound, ErrTierNotSeated or
-// ErrTierNotStanding (the tier is of the other kind), or ErrTicketSetupLocked.
-func lockTier(ctx context.Context, q *eventdb.Queries, tierID uuid.UUID, kind TierKind) (eventdb.Event, error) {
+// lockTicketSetup), returning the event and the tier as read under the lock: from then until the
+// commit, nobody else changes the event's tickets, tiers or status. It fails with
+// ErrTierNotFound, ErrTierNotSeated or ErrTierNotStanding (the tier is of the other kind), or
+// ErrTicketSetupLocked.
+func lockTier(ctx context.Context, q *eventdb.Queries, tierID uuid.UUID, kind TierKind) (eventdb.Event, eventdb.TicketTier, error) {
 	// 1. The tier, read without a lock to learn its event and kind, which never change. A tier of
 	// the other kind is refused here, without waiting for the event's lock.
 	tier, err := q.GetTier(ctx, tierID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return eventdb.Event{}, ErrTierNotFound
+		return eventdb.Event{}, eventdb.TicketTier{}, ErrTierNotFound
 	}
 	if err != nil {
-		return eventdb.Event{}, fmt.Errorf("get tier %s: %w", tierID, err)
+		return eventdb.Event{}, eventdb.TicketTier{}, fmt.Errorf("get tier %s: %w", tierID, err)
 	}
 	if TierKind(tier.Kind) != kind {
 		if kind == TierSeated {
-			return eventdb.Event{}, ErrTierNotSeated
+			return eventdb.Event{}, eventdb.TicketTier{}, ErrTierNotSeated
 		}
-		return eventdb.Event{}, ErrTierNotStanding
+		return eventdb.Event{}, eventdb.TicketTier{}, ErrTierNotStanding
 	}
 
 	// 2. Lock the event.
 	ev, err := lockTicketSetup(ctx, q, tier.EventID)
 	if errors.Is(err, ErrEventNotFound) {
-		return eventdb.Event{}, ErrTierNotFound // the event was deleted after the read above, and the tier with it
+		// The event was deleted after the read above, and the tier with it.
+		return eventdb.Event{}, eventdb.TicketTier{}, ErrTierNotFound
 	}
 	if err != nil {
-		return eventdb.Event{}, err
+		return eventdb.Event{}, eventdb.TicketTier{}, err
 	}
 	// The tier may have been deleted while we waited for the lock (TierService.Delete locks the
-	// event too). Read it again: under the lock, it can't go away until the commit.
-	if _, err := q.GetTier(ctx, tierID); errors.Is(err, pgx.ErrNoRows) {
-		return eventdb.Event{}, ErrTierNotFound
-	} else if err != nil {
-		return eventdb.Event{}, fmt.Errorf("get tier %s: %w", tierID, err)
+	// event too), or its sold_as changed (TierService.Update, which also locks it). Read it again:
+	// under the lock, it can't change or go away until the commit.
+	tier, err = q.GetTier(ctx, tierID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return eventdb.Event{}, eventdb.TicketTier{}, ErrTierNotFound
 	}
-	return ev, nil
+	if err != nil {
+		return eventdb.Event{}, eventdb.TicketTier{}, fmt.Errorf("get tier %s: %w", tierID, err)
+	}
+	return ev, tier, nil
+}
+
+// checkWholeSections returns a *ValidationError if the tier is sold as whole sections and the
+// selection names single seats: such a tier is given, and gives back, whole sections only. Run it
+// with the tier read under the event's lock, since its sold_as may change until then.
+func checkWholeSections(tier eventdb.TicketTier, sel SeatSelection) error {
+	if SoldAs(tier.SoldAs) == SoldAsSection && len(sel.SeatIDs) > 0 {
+		return &ValidationError{Fields: []FieldError{{Field: "seat_ids",
+			Message: "the tier is sold as whole sections: name its sections in section_ids, not single seats"}}}
+	}
+	return nil
+}
+
+// checkNoSplitSections returns a *SplitSectionsError if, after the change, a section among the
+// selected ones (and those of the selected seats) has tickets in more than one tier while one of
+// them is sold as whole sections. Run it after writing and before the commit, with the event
+// locked: the error rolls the change back.
+func checkNoSplitSections(ctx context.Context, q *eventdb.Queries, eventID uuid.UUID, sel SeatSelection) error {
+	rows, err := q.ListSplitSections(ctx, eventdb.ListSplitSectionsParams{
+		EventID: eventID, SectionIds: sel.SectionIDs, SeatIds: sel.SeatIDs, MaxRows: maxNamedConflicts,
+	})
+	if err != nil {
+		return fmt.Errorf("check sections sold whole: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	split := &SplitSectionsError{Total: int(rows[0].Total)}
+	for _, r := range rows {
+		split.Sections = append(split.Sections, fmt.Sprintf("%s (%s)", r.SectionName, strings.Join(r.TierNames, ", ")))
+	}
+	return split
 }
 
 // checkSelection returns a *ValidationError naming the selected ids that aren't seated sections,
@@ -255,7 +307,8 @@ func checkNoOtherTiers(ctx context.Context, q *eventdb.Queries, eventID, tierID 
 // tickets for the places added, or deletes them for the places taken away, and returns the new
 // number with what that created or deleted. Setting the number the tier already has changes
 // nothing, and 0 takes all its places in the section away. The places of all the event's tiers
-// in the section must fit its capacity.
+// in the section must fit its capacity, and a section with places of a tier sold as whole
+// sections (a standing box) has places of that tier only.
 //
 // Raising the number needs the layout active (a draft's capacities may still change); lowering
 // it doesn't, as for removing seats.
@@ -263,7 +316,8 @@ func checkNoOtherTiers(ctx context.Context, q *eventdb.Queries, eventID, tierID 
 // It fails, changing nothing, with ErrTierNotFound, ErrTierNotStanding, ErrTicketSetupLocked,
 // ErrSectionNotFound (unknown, or not of the event's layout), ErrSectionNotStanding,
 // ErrLayoutNotActive or ErrLayoutArchived (or ErrHallArchived / ErrVenueArchived above it), a
-// *ValidationError (places missing or negative), a *TooManyPlacesError or an *OverCapacityError.
+// *ValidationError (places missing or negative), a *TooManyPlacesError, an *OverCapacityError or
+// a *SplitSectionsError.
 func (s *TicketService) SetPlaces(ctx context.Context, tierID, sectionID uuid.UUID, places *int) (PlacesChange, error) {
 	switch {
 	case places == nil:
@@ -278,7 +332,7 @@ func (s *TicketService) SetPlaces(ctx context.Context, tierID, sectionID uuid.UU
 		q := s.queries.WithTx(tx)
 
 		// 1-2. The standing tier, and its event locked: no tier's places change until the commit.
-		ev, err := lockTier(ctx, q, tierID, TierStanding)
+		ev, _, err := lockTier(ctx, q, tierID, TierStanding)
 		if err != nil {
 			return err
 		}
@@ -336,6 +390,14 @@ func (s *TicketService) SetPlaces(ctx context.Context, tierID, sectionID uuid.UU
 				return fmt.Errorf("create places in tier %s: %w", tierID, err)
 			}
 			change.Created = int(created)
+
+			// 6. A standing section sold whole (a box for 10) has places of that one tier only.
+			// Lowering never splits a section, so only raising checks.
+			if err := checkNoSplitSections(ctx, q, ev.ID, SeatSelection{
+				SectionIDs: []uuid.UUID{sectionID}, SeatIDs: []uuid.UUID{},
+			}); err != nil {
+				return err
+			}
 
 		case want < current:
 			// 5. Lowering: the newest places go.

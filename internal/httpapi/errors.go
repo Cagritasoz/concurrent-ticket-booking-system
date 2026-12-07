@@ -32,6 +32,7 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		inOtherTiers  *event.SeatsInOtherTiersError
 		tooManyPlaces *event.TooManyPlacesError
 		overCapacity  *event.OverCapacityError
+		split         *event.SplitSectionsError
 	)
 	switch {
 	case errors.As(err, &invalid): // errors.As also fills invalid, so its Fields can be sent
@@ -119,6 +120,8 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 			"the request changes %d places: at most %d in one request", tooManyPlaces.Places, event.MaxTicketsPerRequest))
 	case errors.As(err, &overCapacity):
 		writeProblem(c, http.StatusConflict, overCapacity.Error())
+	case errors.As(err, &split):
+		writeProblem(c, http.StatusConflict, split.Error())
 	case errors.Is(err, event.ErrTicketSetupLocked):
 		writeProblem(c, http.StatusConflict, "event has been announced: its tiers, ticket types, prices and tickets can't change")
 	default: // Handle unexpected errors.

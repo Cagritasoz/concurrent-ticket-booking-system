@@ -735,3 +735,160 @@ func TestTicketServiceSetPlaces_ChecksTheCapacityOfTheLockedLayout(t *testing.T)
 		t.Errorf("got %v, want an OverCapacityError for a capacity of 100", err)
 	}
 }
+
+// Tiers sold as whole sections.
+
+// addWholeSectionTier creates a tier sold as whole sections (boxes, tables).
+func (tt ticketTree) addWholeSectionTier(t *testing.T, name string, kind event.TierKind) event.Tier {
+	t.Helper()
+	tier, err := tt.tiers.Create(t.Context(), tt.event.ID, event.TierInput{Name: name, Kind: kind, SoldAs: event.SoldAsSection})
+	if err != nil {
+		t.Fatalf("Create tier %q: %v", name, err)
+	}
+	return tier
+}
+
+// wantSplit fails the test unless err is a *SplitSectionsError naming these sections.
+func wantSplit(t *testing.T, what string, err error, sections ...string) {
+	t.Helper()
+	var split *event.SplitSectionsError
+	if !errors.As(err, &split) || split.Total != len(sections) || !reflect.DeepEqual(split.Sections, sections) {
+		t.Errorf("%s: got %v, want a SplitSectionsError naming %v", what, err, sections)
+	}
+}
+
+// A tier sold as whole sections is given, and gives back, sections only, never single seats.
+func TestTicketServiceWholeSections_NoSingleSeats(t *testing.T) {
+	tt := newTicketTree(t)
+	boxes := tt.addWholeSectionTier(t, "Boxes", event.TierSeated)
+	tt.add(t, boxes, sections(tt.b101), false)
+
+	single := sections(tt.b102)
+	single.SeatIDs = tt.ids("102 A-1")
+	_, addErr := tt.tickets.AddSeats(t.Context(), boxes.ID, single, false)
+	_, removeErr := tt.tickets.RemoveSeats(t.Context(), boxes.ID, event.SeatSelection{SeatIDs: tt.ids("101 A-1")})
+	for name, err := range map[string]error{"add": addErr, "remove": removeErr} {
+		var invalid *event.ValidationError
+		if !errors.As(err, &invalid) || len(invalid.Fields) != 1 || invalid.Fields[0].Field != "seat_ids" {
+			t.Errorf("%s single seats: got %v, want a field error on seat_ids", name, err)
+		}
+	}
+	all101 := map[string]string{"101 A-1": "Boxes", "101 A-2": "Boxes", "101 A-3": "Boxes", "101 B-1": "Boxes", "101 B-2": "Boxes"}
+	tt.checkTickets(t, all101)
+
+	if got := tt.remove(t, boxes, sections(tt.b101)); got != 5 {
+		t.Errorf("remove the whole section: got %d, want 5", got)
+	}
+}
+
+// A section sold whole isn't shared with another tier, whichever tier comes second and even with
+// move; a tier that takes the whole section takes it from the other.
+func TestTicketServiceWholeSections_NeverSplit(t *testing.T) {
+	tt := newTicketTree(t)
+	boxes := tt.addWholeSectionTier(t, "Boxes", event.TierSeated)
+	tt.add(t, boxes, sections(tt.b101), false)
+	all101 := map[string]string{"101 A-1": "Boxes", "101 A-2": "Boxes", "101 A-3": "Boxes", "101 B-1": "Boxes", "101 B-2": "Boxes"}
+
+	// A seat of the box, moved to VIP: the box would be split.
+	_, err := tt.tickets.AddSeats(t.Context(), tt.vip.ID, event.SeatSelection{SeatIDs: tt.ids("101 A-1")}, true)
+	wantSplit(t, "move one seat of the box", err, "Block 101 (Boxes, VIP)")
+	tt.checkTickets(t, all101) // rolled back
+
+	// Boxes takes Block 102, where Stalls has a seat: moved, the whole section is Boxes'.
+	tt.add(t, tt.stalls, event.SeatSelection{SeatIDs: tt.ids("102 A-1")}, false)
+	if got := tt.add(t, boxes, sections(tt.b102), true); got != (event.AddedSeats{Created: 1, Moved: 1}) {
+		t.Errorf("Boxes takes Block 102: got %+v, want 1 created and 1 moved", got)
+	}
+
+	// A seat with no ticket in a box (added after the box was given, while the layout was a draft
+	// again; inserted here with plain SQL) can't go to another tier either.
+	var newSeat uuid.UUID
+	if err := tt.pool.QueryRow(t.Context(), `INSERT INTO seats (section_id, row_label, seat_label, row_position, seat_position)
+		VALUES ($1, 'A', '3', 1, 3) RETURNING id`, tt.b102.ID).Scan(&newSeat); err != nil {
+		t.Fatalf("insert seat: %v", err)
+	}
+	_, err = tt.tickets.AddSeats(t.Context(), tt.stalls.ID, event.SeatSelection{SeatIDs: []uuid.UUID{newSeat}}, false)
+	wantSplit(t, "a free seat of a box", err, "Block 102 (Boxes, Stalls)")
+
+	// VIP takes all of Block 101 with move: no longer a box, nothing is split.
+	if got := tt.add(t, tt.vip, sections(tt.b101), true); got != (event.AddedSeats{Moved: 5}) {
+		t.Errorf("VIP takes Block 101: got %+v, want 5 moved", got)
+	}
+	tt.checkTickets(t, map[string]string{"101 A-1": "VIP", "101 A-2": "VIP", "101 A-3": "VIP", "101 B-1": "VIP",
+		"101 B-2": "VIP", "102 A-1": "Boxes", "102 A-2": "Boxes"})
+}
+
+// Only the event's own tickets count: another event in the same layout sells Block 101 per seat
+// while this one sells it whole.
+func TestTicketServiceWholeSections_PerEvent(t *testing.T) {
+	tt := newTicketTree(t)
+	other := addEvent(t, tt.eventTree, show(tt.layout.ID, "Duman, second night", 15))
+	seats, err := tt.tiers.Create(t.Context(), other.ID, event.TierInput{Name: "Stalls", Kind: event.TierSeated, SoldAs: event.SoldAsSeat})
+	if err != nil {
+		t.Fatalf("Create tier: %v", err)
+	}
+	tt.add(t, seats, event.SeatSelection{SeatIDs: tt.ids("101 A-1")}, false)
+
+	boxes := tt.addWholeSectionTier(t, "Boxes", event.TierSeated)
+	if got := tt.add(t, boxes, sections(tt.b101), false); got != (event.AddedSeats{Created: 5}) {
+		t.Errorf("Boxes takes Block 101: got %+v, want 5 created", got)
+	}
+}
+
+// A standing section sold whole (a box for 10) has places of that one tier only.
+func TestTicketServiceWholeSections_StandingPlaces(t *testing.T) {
+	tt := newTicketTree(t)
+	box := tt.addWholeSectionTier(t, "Standing box", event.TierStanding)
+	set := func(tier event.Tier, places int) error {
+		_, err := tt.tickets.SetPlaces(t.Context(), tier.ID, tt.floor.ID, &places)
+		return err
+	}
+
+	tt.setPlaces(t, tt.pit, tt.floor, 10)
+	wantSplit(t, "the box after Pit", set(box, 5), "Floor (Pit, Standing box)")
+	tt.setPlaces(t, tt.pit, tt.floor, 0)
+	tt.setPlaces(t, box, tt.floor, 5)
+	wantSplit(t, "Pit after the box", set(tt.pit, 1), "Floor (Pit, Standing box)")
+	if got := tt.setPlaces(t, box, tt.floor, 3); got != (event.PlacesChange{Places: 3, Deleted: 2}) {
+		t.Errorf("lower the box: got %+v, want 2 deleted", got)
+	}
+	if got := tt.placesOf(t, box); !maps.Equal(got, map[string]int{"Floor": 3}) {
+		t.Errorf("box: got %v, want Floor 3", got)
+	}
+	if got := tt.placesOf(t, tt.pit); len(got) != 0 {
+		t.Errorf("Pit: got %v, want none", got)
+	}
+}
+
+// sold_as can change while a tier has no tickets, so it is read again under the event's lock: a
+// tier switched to whole sections while the request waited refuses single seats.
+func TestTicketServiceWholeSections_SoldAsChangedMeanwhile(t *testing.T) {
+	tt := newTicketTree(t)
+	change, err := tt.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer func() { _ = change.Rollback(t.Context()) }()
+	q := eventdb.New(change)
+	if _, err := q.GetEventForUpdate(t.Context(), tt.event.ID); err != nil { // as TierService.Update does
+		t.Fatalf("lock event: %v", err)
+	}
+	if _, err := q.UpdateTier(t.Context(), eventdb.UpdateTierParams{ID: tt.vip.ID, Version: 1, Name: "VIP", SoldAs: "section"}); err != nil {
+		t.Fatalf("update VIP: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := tt.tickets.AddSeats(t.Context(), tt.vip.ID, event.SeatSelection{SeatIDs: tt.ids("101 A-1")}, false)
+		done <- err
+	}()
+	waitForALockWait(t, tt.pool)
+	if err := change.Commit(t.Context()); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	var invalid *event.ValidationError
+	if err := <-done; !errors.As(err, &invalid) || invalid.Fields[0].Field != "seat_ids" {
+		t.Errorf("got %v, want a field error on seat_ids", err)
+	}
+	tt.checkTickets(t, map[string]string{})
+}

@@ -297,7 +297,7 @@ The services check what the database can't see, with the event locked:
 | Festival passes, season tickets, multi-day tickets | Their tables exist (`passes`, `pass_prices`, `pass_events`, migrations 13 to 15, see 12 · Domain model); selling them comes with bookings (M3) |
 | An event using several halls at once (a conference, a whole-venue festival) | An event has one layout, so one hall |
 | Timed entry (museum slots) | Possible as many small standing events, but clumsy |
-| Tables or boxes sold only as a whole | Each box or table is its own section and its tier is `sold_as = section` (the column exists); the booking rule that takes the section whole comes in M3 |
+| Tables or boxes sold only as a whole | Each box or table is its own section and its tier is `sold_as = section`, given whole sections only and never sharing one with another tier (M1 step 9); the booking rule that takes the section whole comes in M3 |
 | Online or streamed events, events without a venue | Every event needs a hall |
 | "Postponed, new date not known yet" | A new date is a reschedule; without one, the event stays at its old date or is cancelled (it would need an empty start time and paused sales) |
 | Several tentative holds on one date ("first hold, second hold") | Only one event can be submitted for a slot at a time; a second waits until the first is declined or withdrawn |

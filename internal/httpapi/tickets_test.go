@@ -318,3 +318,37 @@ func TestPlaces_Refusals(t *testing.T) {
 		t.Errorf("tickets after refusals: got %v, want General Admission 300", got)
 	}
 }
+
+func TestTickets_WholeSections(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	e := newSeatedEvent(t, router, pool)
+	tiersURL := eventPath(e.eventID) + "/tiers"
+	boxes := postTier(t, router, tiersURL, `{"name": "Boxes", "kind": "seated", "sold_as": "section"}`) + "/seats"
+	block := fmt.Sprintf(`{"section_ids": [%q]}`, e.block.ID)
+
+	// Single seats, in or out: a field error.
+	single := fmt.Sprintf(`{"seat_ids": [%q]}`, e.seats[0])
+	const wholeOnly = "the tier is sold as whole sections: name its sections in section_ids, not single seats"
+	for _, path := range []string{boxes, boxes + "/remove"} {
+		checkProblem(t, post(t, router, path, "application/json", single), http.StatusBadRequest,
+			fieldProblems(path, "seat_ids", wholeOnly))
+	}
+
+	// The whole section: fine. One of its seats to VIP, even with move: the box would be split.
+	checkJSON(t, post(t, router, boxes, "application/json", block).Body.String(), `{"created": 3, "moved": 0}`)
+	checkProblem(t, post(t, router, e.vipSeats, "application/json", fmt.Sprintf(`{"seat_ids": [%q], "move": true}`, e.seats[0])),
+		http.StatusConflict, problemJSON(409,
+			"a section sold whole can't be shared with another tier: Block 101 (Boxes, VIP)", e.vipSeats))
+
+	// A standing box, after Pit has places in the Floor.
+	pit := strings.TrimSuffix(e.standingSeats, "/seats") + "/places/" + e.floor.ID.String()
+	put(t, router, pit, `{"places": 10}`)
+	box := postTier(t, router, tiersURL, `{"name": "Standing box", "kind": "standing", "sold_as": "section"}`) +
+		"/places/" + e.floor.ID.String()
+	checkProblem(t, put(t, router, box, `{"places": 5}`), http.StatusConflict, problemJSON(409,
+		"a section sold whole can't be shared with another tier: Floor (Pit, Standing box)", box))
+
+	if got := ticketTiers(t, pool, e.eventID); got["Boxes"] != 3 || got["Pit"] != 10 || len(got) != 2 {
+		t.Errorf("tickets per tier: got %v, want Boxes 3, Pit 10", got)
+	}
+}

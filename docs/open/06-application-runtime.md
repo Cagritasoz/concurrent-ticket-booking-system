@@ -154,6 +154,8 @@ Unknown routes get Gin's default `404 page not found`.
 | PATCH | `/api/v1/admin/events/{id}` | `200` with the changed event and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a draft event** (JSON Merge Patch). Needs `If-Match`. |
 | DELETE | `/api/v1/admin/events/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete an event** that isn't announced yet, with its tickets. Needs `If-Match`. |
 | POST | `/api/v1/admin/events/{id}/submit` | `200` with the event (`submitted`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Submit a draft to the venue**: it takes the hall's time slot. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/confirm` | `200` with the event (`confirmed`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Confirm a submitted event** (the venue agrees): its layout is frozen from then on. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/decline` | `200` with the event (a `draft` with its `decline_reason`) and its new `ETag`, or `400` / `404` / `409` / `412` / `415` / `428` | **Decline a submitted event** (the venue says no), with a body `{"reason": "…"}`: back to draft, freeing the slot. Needs `If-Match`. |
 | POST | `/api/v1/admin/events/{id}/withdraw` | `200` with the event (a `draft`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Withdraw a submitted or confirmed event**: back to draft, freeing the slot. Needs `If-Match`. |
 | POST | `/api/v1/admin/series` | `201` with the series, its `ETag` and a `Location` header, or `400` / `413` / `415` | **Create a series.** |
 | GET | `/api/v1/admin/series?limit=20&cursor=...` | `200` with one page of series, or `400` (bad `limit` or `cursor`) | **List series** by name, page by page. |
@@ -528,8 +530,8 @@ draft <--withdraw-- submitted, confirmed
 
 - **The status table** (`event_lifecycle.go`) is the whole state machine in one place: each step,
   the statuses it starts from and the one it leads to. Any other step is a 409 "can't submit an
-  event with status confirmed" (the step and the current status). Built so far: `submit` and
-  `withdraw`; `confirm`, `decline`, `announce` and `reschedule` follow in step 10, cancelling in
+  event with status confirmed" (the step and the current status). Built so far: `submit`,
+  `confirm`, `decline` and `withdraw`; `announce` and `reschedule` follow in step 10, cancelling in
   step 11.
 - **Each step is a compare-and-set update** that names the status it moves from and the version,
   with the event locked, so of two requests at the same moment only one acts; the other gets 412
@@ -538,13 +540,22 @@ draft <--withdraw-- submitted, confirmed
 - **Submit** sends a draft to the venue and takes the hall's time slot. Its layout must be active
   in an active hall and venue, as for a new event (the same 409s), and locked the same way, so it
   can't be deactivated or archived meanwhile. The start must not have passed (409 "event has
-  started: move it to a later date before submitting it"). A decline's reason is cleared. **The
+  started: a date that has passed can't be submitted or confirmed"). A decline's reason is cleared. **The
   slot is decided by the update itself**: `events_no_overlap_in_hall` counts submitted, confirmed
   and announced events, so an overlapping one is a 409 "another event holds the hall at this time:
   choose another time, or withdraw that event", and of two submits for one evening the second
   waits for the first and is then refused, however close together they come.
 - **Withdraw** takes a submitted or confirmed event back to draft, at the organizer's request: its
   `submitted_at` and `confirmed_at` are cleared, and it frees the slot (and its layout, once no
+- **Confirm** is the venue agreeing to a submitted event: it gets its `confirmed_at`, keeps the
+  slot, and its layout is frozen from then on (it can't be deactivated; a copy changes it, step
+  11). A start that has passed is the same 409 as for submit. Only the event is locked: a
+  submitted event already keeps its layout from being deactivated or archived.
+- **Decline** is the venue saying no to a submitted event, with a body `{"reason": "The hall is
+  booked for maintenance"}` (required, trimmed, at most 2000 characters; 400 otherwise): the
+  event goes back to draft with the reason in `decline_reason`, for the organizer, and frees the
+  slot. The next submit clears the reason. A confirmed event isn't declined; its organizer
+  withdraws it.
   other event of it is past draft). An announced event is cancelled instead (step 11).
 
 **Series** (M1 step 8) group events shown as one production (a film's showings, a season's home
@@ -869,7 +880,7 @@ application/problem+json`:
 | `409` | changing an event that isn't a draft | "event is not a draft: once submitted it changes through its lifecycle" |
 | `409` | a lifecycle step the event's status doesn't allow | "can't submit an event with status confirmed" (the step and the status) |
 | `409` | submitting an event for a time another event of the hall holds | "another event holds the hall at this time: choose another time, or withdraw that event" |
-| `409` | submitting an event whose start has passed | "event has started: move it to a later date before submitting it" |
+| `409` | submitting or confirming an event whose start has passed | "event has started: a date that has passed can't be submitted or confirmed" |
 | `409` | deleting an announced or cancelled event | "event is announced: cancel it instead" |
 | `409` | deleting a series with events, or with passes | "series has events: only an empty series can be deleted" / "series has passes: only an empty series can be deleted" |
 | `409` | creating or renaming a tier onto a name another tier of the event has (ignoring case) | "another tier of this event already has this name" |

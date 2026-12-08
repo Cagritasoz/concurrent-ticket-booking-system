@@ -98,6 +98,73 @@ func (s *EventService) Withdraw(ctx context.Context, id uuid.UUID, version int) 
 	return withdrawn, nil
 }
 
+// maxDeclineReasonLength is the longest decline reason, as the table's CHECK allows.
+const maxDeclineReasonLength = 2000
+
+// Confirm is the venue agreeing to a submitted event's date and layout, and returns the event as
+// stored: confirmed, and its layout frozen from now on. It fails, storing nothing, with
+// ErrEventNotFound, ErrVersionMismatch, a *TransitionError if it isn't submitted, or
+// ErrEventStarted: a date that has passed can't be agreed to.
+//
+// It locks only the event: the layout can't be deactivated or archived while the event holds it
+// (submitted counts, see LayoutService.Deactivate and Archive), and the slot was taken by the
+// submit.
+func (s *EventService) Confirm(ctx context.Context, id uuid.UUID, version int) (Event, error) {
+	var confirmed Event
+	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		row, err := lockForStep(ctx, q, id, toVersion(version), EventConfirm)
+		if err != nil {
+			return err
+		}
+		if !row.StartsAt.After(s.now()) {
+			return ErrEventStarted
+		}
+		stored, err := q.ConfirmEvent(ctx, eventdb.ConfirmEventParams{ID: id, Version: row.Version})
+		if err != nil {
+			return fmt.Errorf("confirm event %s: %w", id, err)
+		}
+		confirmed = toEvent(stored)
+		return nil
+	})
+	if err != nil {
+		return Event{}, err
+	}
+	return confirmed, nil
+}
+
+// Decline is the venue saying no to a submitted event, with a reason for the organizer (e.g. "The
+// hall is booked for maintenance"), and returns the event as stored: a draft again, with the
+// reason, its slot freed. It fails, storing nothing, with a *ValidationError on reason (required,
+// at most 2000 characters, trimmed), ErrEventNotFound, ErrVersionMismatch, or a *TransitionError
+// if it isn't submitted (a confirmed event is withdrawn by its organizer instead).
+func (s *EventService) Decline(ctx context.Context, id uuid.UUID, version int, reason string) (Event, error) {
+	var problems fieldErrors
+	reason = problems.required("reason", reason, maxDeclineReasonLength)
+	if len(problems) > 0 {
+		return Event{}, &ValidationError{Fields: problems}
+	}
+
+	var declined Event
+	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		row, err := lockForStep(ctx, q, id, toVersion(version), EventDecline)
+		if err != nil {
+			return err
+		}
+		stored, err := q.DeclineEvent(ctx, eventdb.DeclineEventParams{ID: id, Version: row.Version, DeclineReason: &reason})
+		if err != nil {
+			return fmt.Errorf("decline event %s: %w", id, err)
+		}
+		declined = toEvent(stored)
+		return nil
+	})
+	if err != nil {
+		return Event{}, err
+	}
+	return declined, nil
+}
+
 // lockForStep locks the event (FOR UPDATE) in the transaction of q and checks the step is allowed
 // (checkStep), so the step's compare-and-set query then updates exactly this row. It fails with
 // ErrEventNotFound, ErrVersionMismatch or a *TransitionError.

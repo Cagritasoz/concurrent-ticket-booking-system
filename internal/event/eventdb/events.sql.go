@@ -12,6 +12,57 @@ import (
 	"uuid"
 )
 
+const confirmEvent = `-- name: ConfirmEvent :one
+UPDATE events SET
+    status = 'confirmed',
+    confirmed_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status = 'submitted'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type ConfirmEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// ConfirmEvent is the venue agreeing to a submitted event's date and layout: it becomes confirmed
+// and gets its confirmed_at. Its layout is frozen from now on (LayoutHasEventsPastDraft). The slot
+// stays held, as it was since the submit.
+func (q *Queries) ConfirmEvent(ctx context.Context, arg ConfirmEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, confirmEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createEvent = `-- name: CreateEvent :one
 INSERT INTO events (
     layout_id, hall_id, series_id, name, description,
@@ -69,6 +120,59 @@ func (q *Queries) CreateEvent(ctx context.Context, arg CreateEventParams) (Event
 		arg.Currency,
 		arg.PerCustomerLimit,
 	)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const declineEvent = `-- name: DeclineEvent :one
+UPDATE events SET
+    status = 'draft',
+    submitted_at = NULL,
+    decline_reason = $1,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $2 AND version = $3 AND status = 'submitted'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type DeclineEventParams struct {
+	DeclineReason *string
+	ID            uuid.UUID
+	Version       int32
+}
+
+// DeclineEvent is the venue saying no to a submitted event: it goes back to draft with the reason,
+// for the organizer, loses its submitted_at and frees the hall's time slot. The next submit
+// clears the reason.
+func (q *Queries) DeclineEvent(ctx context.Context, arg DeclineEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, declineEvent, arg.DeclineReason, arg.ID, arg.Version)
 	var i Event
 	err := row.Scan(
 		&i.ID,

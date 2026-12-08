@@ -154,6 +154,45 @@ func (h eventHandler) withdraw(c *gin.Context) {
 	h.step(c, h.service.Withdraw)
 }
 
+// confirm handles POST /api/v1/admin/events/:id/confirm of the version named in If-Match: the
+// venue agrees to a submitted event, whose layout is frozen from then on.
+func (h eventHandler) confirm(c *gin.Context) {
+	h.step(c, h.service.Confirm)
+}
+
+// declineRequest is the JSON body of POST /events/{id}/decline.
+type declineRequest struct {
+	Reason string `json:"reason"`
+}
+
+// decline handles POST /api/v1/admin/events/:id/decline of the version named in If-Match, with
+// a body {"reason": "..."}: the venue says no to a submitted event, which goes back to draft with
+// the reason. A missing or empty reason is a 400 from the service.
+func (h eventHandler) decline(c *gin.Context) {
+	id, ok := eventID(c)
+	if !ok {
+		return
+	}
+	version, ok := ifMatchVersion(c)
+	if !ok {
+		return
+	}
+	body, ok := readBody(c, jsonContentType)
+	if !ok {
+		return
+	}
+	var req declineRequest
+	if !decodeStrict(c, body, &req) {
+		return
+	}
+	e, err := h.service.Decline(c.Request.Context(), id, version, req.Reason)
+	if err != nil {
+		writeServiceError(c, h.logger, err)
+		return
+	}
+	writeEvent(c, http.StatusOK, e)
+}
+
 // step is the shared body of the lifecycle's requests without a body, like
 // layoutHandler.changeStatus: it answers 200 with the event as stored and its new ETag.
 func (h eventHandler) step(c *gin.Context, op func(context.Context, uuid.UUID, int) (event.Event, error)) {
@@ -192,8 +231,7 @@ func (h eventHandler) delete(c *gin.Context) {
 }
 
 // eventRequest is the JSON body of POST /events; PATCH /events/{id} checks its body against it
-// too. The hall isn't in it (it is the layout's), nor the status (the lifecycle's requests, M1
-// step 10).
+// too. The hall isn't in it (it is the layout's), nor the status (the lifecycle's requests).
 //
 // Times are strings, RFC 3339 with their offset ("2027-03-14T20:00:00+03:00"), parsed by toInput
 // rather than by encoding/json: a time it can't read would then be a plain error without the

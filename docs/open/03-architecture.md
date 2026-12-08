@@ -31,7 +31,7 @@
 │   │   ├── event_input.go           # EventInput and its validation (the times against each other, the start in the future, the currency's shape)
 │   │   ├── event_service.go         # EventService (Get, Create a draft in an active layout, List one status by start time in keyset pages, ListBySeries, Update a draft, Delete before announcing; passes keep a covered event's series, currency and, for a same_seat pass, layout)
 │   │   ├── event_lifecycle.go       # EventAction (submit, confirm, decline, withdraw, announce, reschedule), the status table (the state machine, plain Go), TransitionError, nextStatus
-│   │   ├── event_lifecycle_service.go # EventService's lifecycle steps (Submit: locks the layout tree, then the event, and takes the hall's slot; Withdraw), ErrHallSlotTaken, ErrEventStarted
+│   │   ├── event_lifecycle_service.go # EventService's lifecycle steps (Submit: locks the layout tree, then the event, and takes the hall's slot; Confirm; Decline with a reason; Withdraw), ErrHallSlotTaken, ErrEventStarted
 │   │   ├── seat_service.go          # SeatService (Get, CreateRows in one statement, List a section's seats, Update, Delete, DeleteRow; every change needs a draft layout and a seated section, locked FOR SHARE with the tree above it)
 │   │   ├── series.go                # Series, SeriesInput and its validation, the series errors, row → Series
 │   │   ├── series_service.go        # SeriesService (Get, Create, List by name in keyset pages, Update, Delete an empty series)

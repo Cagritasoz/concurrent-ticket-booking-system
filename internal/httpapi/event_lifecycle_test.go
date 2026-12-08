@@ -78,5 +78,57 @@ func TestEventSteps_Refusals(t *testing.T) {
 		t.Fatalf("move to the past: %v", err)
 	}
 	checkProblem(t, eventStep(t, router, draft, "submit", `"1"`), http.StatusConflict,
-		problemJSON(409, "event has started: move it to a later date before submitting it", path(draft, "submit")))
+		problemJSON(409, "event has started: a date that has passed can't be submitted or confirmed", path(draft, "submit")))
+}
+
+func TestConfirmAndDeclineEvent(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	layout := newActiveLayout(t, router, pool)
+	confirmed := postEvent(t, router, eventJSON(layout.ID, "Duman", 14))
+	declined := postEvent(t, router, eventJSON(layout.ID, "Cem Adrian", 15))
+	for _, id := range []string{confirmed, declined} {
+		if rec := eventStep(t, router, id, "submit", `"1"`); rec.Code != http.StatusOK {
+			t.Fatalf("submit: got %d\n%s", rec.Code, rec.Body)
+		}
+	}
+
+	rec := eventStep(t, router, confirmed, "confirm", `"2"`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("confirm: got %d\n%s", rec.Code, rec.Body)
+	}
+	checkETag(t, rec, `"3"`)
+	if got := decodeMap(t, rec); got["status"] != "confirmed" || got["confirmed_at"] == nil {
+		t.Errorf("confirm: got %v; want confirmed with confirmed_at", got)
+	}
+
+	rec = sendIfMatch(t, router, http.MethodPost, eventPath(declined)+"/decline", `"2"`, "application/json",
+		`{"reason": "The hall is booked for maintenance"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("decline: got %d\n%s", rec.Code, rec.Body)
+	}
+	checkETag(t, rec, `"3"`)
+	if got := decodeMap(t, rec); got["status"] != "draft" || got["decline_reason"] != "The hall is booked for maintenance" {
+		t.Errorf("decline: got %v; want a draft with the reason", got)
+	}
+}
+
+func TestDeclineEvent_Refusals(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	layout := newActiveLayout(t, router, pool)
+	id := postEvent(t, router, eventJSON(layout.ID, "Duman", 14))
+	path := eventPath(id) + "/decline"
+	decline := func(contentType, body string) *httptest.ResponseRecorder {
+		return sendIfMatch(t, router, http.MethodPost, path, `"1"`, contentType, body)
+	}
+
+	checkProblem(t, decline("application/json", `{}`), http.StatusBadRequest, fieldProblems(path, "reason", "is required"))
+	checkProblem(t, decline("application/json", `{"reason": "No", "status": "draft"}`), http.StatusBadRequest,
+		problemJSON(400, `unknown field "status"`, path))
+	if rec := decline("text/plain", `{"reason": "No"}`); rec.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("text/plain body: got %d, want 415", rec.Code)
+	}
+	checkProblem(t, decline("application/json", `{"reason": "No"}`), http.StatusConflict,
+		problemJSON(409, "can't decline an event with status draft", path))
+	checkProblem(t, eventStep(t, router, id, "confirm", `"1"`), http.StatusConflict,
+		problemJSON(409, "can't confirm an event with status draft", eventPath(id)+"/confirm"))
 }

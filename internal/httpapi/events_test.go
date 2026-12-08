@@ -299,6 +299,9 @@ func TestEvent_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		{"DELETE", sendIfMatch(t, router, http.MethodDelete, path, `"1"`, "", ""), path},
 		{"submit", sendIfMatch(t, router, http.MethodPost, path+"/submit", `"1"`, "", ""), path + "/submit"},
 		{"withdraw", sendIfMatch(t, router, http.MethodPost, path+"/withdraw", `"1"`, "", ""), path + "/withdraw"},
+		{"confirm", sendIfMatch(t, router, http.MethodPost, path+"/confirm", `"1"`, "", ""), path + "/confirm"},
+		{"decline", sendIfMatch(t, router, http.MethodPost, path+"/decline", `"1"`, "application/json", `{"reason": "No"}`),
+			path + "/decline"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

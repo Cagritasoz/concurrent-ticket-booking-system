@@ -40,7 +40,8 @@
 - **In progress:** part 6 of M1, step 10 (the event lifecycle), in six stops: the status table,
   submit and withdraw, confirm and decline, announce with its checks, reschedule, and an event's
   tickets.
-- **Next:** confirm and decline (stop 3); the status table, submit and withdraw are done.
+- **Next:** announce with its checks (stop 4); the status table, submit, withdraw, confirm and
+  decline are done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -560,6 +561,12 @@ standing section.
   confirmed event back to draft and frees the slot. Tests: every step from every status, each
   refusal storing nothing, two submits for one evening (the second waits and is refused), a submit
   waiting for a deactivation of its layout, the endpoints.
+  Confirm and decline (`POST /events/{id}/confirm`, `POST /events/{id}/decline` with
+  `{"reason": "…"}`): the venue's answer to a submitted event, locking only the event; confirm
+  refuses a start that has passed and freezes the layout; decline needs a reason (1 to 2000
+  characters), goes back to draft with it and frees the slot. Tests: each step and refusal, the
+  reason's limits, the slot held after confirm and freed after decline, a confirm and a withdraw
+  at the same moment (one winner), the endpoints, each checked by a mutation.
 
 ### Planned M1 endpoints
 

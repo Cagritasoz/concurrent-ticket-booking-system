@@ -92,7 +92,7 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	case errors.Is(err, event.ErrHallSlotTaken):
 		writeProblem(c, http.StatusConflict, "another event holds the hall at this time: choose another time, or withdraw that event")
 	case errors.Is(err, event.ErrEventStarted):
-		writeProblem(c, http.StatusConflict, "event has started: move it to a later date before submitting it")
+		writeProblem(c, http.StatusConflict, "event has started: a date that has passed can't be submitted or confirmed")
 	case errors.Is(err, event.ErrHasUpcomingEvents):
 		writeProblem(c, http.StatusConflict, "it has upcoming events: they must take place or be cancelled first")
 	case errors.Is(err, event.ErrUsedByEvents):

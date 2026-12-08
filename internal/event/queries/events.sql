@@ -119,6 +119,31 @@ UPDATE events SET
 WHERE id = @id AND version = @version AND status IN ('submitted', 'confirmed')
 RETURNING *;
 
+-- name: ConfirmEvent :one
+-- ConfirmEvent is the venue agreeing to a submitted event's date and layout: it becomes confirmed
+-- and gets its confirmed_at. Its layout is frozen from now on (LayoutHasEventsPastDraft). The slot
+-- stays held, as it was since the submit.
+UPDATE events SET
+    status = 'confirmed',
+    confirmed_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = @id AND version = @version AND status = 'submitted'
+RETURNING *;
+
+-- name: DeclineEvent :one
+-- DeclineEvent is the venue saying no to a submitted event: it goes back to draft with the reason,
+-- for the organizer, loses its submitted_at and frees the hall's time slot. The next submit
+-- clears the reason.
+UPDATE events SET
+    status = 'draft',
+    submitted_at = NULL,
+    decline_reason = @decline_reason,
+    version = version + 1,
+    updated_at = now()
+WHERE id = @id AND version = @version AND status = 'submitted'
+RETURNING *;
+
 -- name: DeleteEvent :execrows
 -- DeleteEvent deletes the event if it still has the expected version and isn't announced or
 -- cancelled, and returns the number of deleted rows: 0 means no event has this id, its version is

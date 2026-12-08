@@ -477,6 +477,8 @@ func TestEventService_DatabaseFailureIsNoneOfTheModulesErrors(t *testing.T) {
 		"Delete":   func() error { return tree.events.Delete(t.Context(), e.ID, 1) },
 		"Submit":   func() error { _, err := tree.events.Submit(t.Context(), e.ID, 1); return err },
 		"Withdraw": func() error { _, err := tree.events.Withdraw(t.Context(), e.ID, 1); return err },
+		"Confirm":  func() error { _, err := tree.events.Confirm(t.Context(), e.ID, 1); return err },
+		"Decline":  func() error { _, err := tree.events.Decline(t.Context(), e.ID, 1, "No"); return err },
 	}
 	moduleErrors := []error{
 		event.ErrEventNotFound, event.ErrEventNotDraft, event.ErrEventAnnounced, event.ErrLayoutNotActive,

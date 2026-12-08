@@ -2,6 +2,8 @@ package event_test
 
 import (
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"uuid"
 
@@ -211,5 +213,153 @@ func TestEventServiceWithdraw_RefusalsStoreNothing(t *testing.T) {
 		e := eventWith(t, tree, status, false, 16+i)
 		_, err := tree.events.Withdraw(t.Context(), e.ID, 2)
 		checkRefused(t, err, event.EventWithdraw, status)
+	}
+}
+
+func TestEventServiceConfirm_TheVenueAgrees(t *testing.T) {
+	tree := newEventTree(t)
+	e := eventWith(t, tree, event.EventSubmitted, false, 14)
+
+	got, err := tree.events.Confirm(t.Context(), e.ID, 2)
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if got.Status != event.EventConfirmed || got.Version != 3 || got.ConfirmedAt == nil || got.SubmittedAt == nil {
+		t.Errorf("Confirm: got %+v; want confirmed, version 3, with submitted_at and confirmed_at", got)
+	}
+	// The slot stays held.
+	other := addEvent(t, tree, show(tree.layout.ID, "Cem Adrian", 14))
+	if _, err := tree.events.Submit(t.Context(), other.ID, 1); !errors.Is(err, event.ErrHallSlotTaken) {
+		t.Errorf("submit for the confirmed event's evening: got %v, want ErrHallSlotTaken", err)
+	}
+}
+
+func TestEventServiceConfirm_RefusalsStoreNothing(t *testing.T) {
+	tree := newEventTree(t)
+	submitted := eventWith(t, tree, event.EventSubmitted, false, 14)
+
+	if _, err := tree.events.Confirm(t.Context(), uuid.New(), 1); !errors.Is(err, event.ErrEventNotFound) {
+		t.Errorf("unknown event: got %v, want ErrEventNotFound", err)
+	}
+	if _, err := tree.events.Confirm(t.Context(), submitted.ID, 1); !errors.Is(err, event.ErrVersionMismatch) {
+		t.Errorf("stale version: got %v, want ErrVersionMismatch", err)
+	}
+	draft := addEvent(t, tree, show(tree.layout.ID, "Draft", 15))
+	_, err := tree.events.Confirm(t.Context(), draft.ID, 1)
+	checkRefused(t, err, event.EventConfirm, event.EventDraft)
+	checkEventUnchanged(t, tree.events, draft)
+	for i, status := range []event.EventStatus{event.EventConfirmed, event.EventAnnounced, event.EventCancelled} {
+		e := eventWith(t, tree, status, false, 16+i)
+		_, err := tree.events.Confirm(t.Context(), e.ID, 2)
+		checkRefused(t, err, event.EventConfirm, status)
+	}
+
+	// A submitted event whose start has passed meanwhile.
+	started := eventWith(t, tree, event.EventSubmitted, true, 3)
+	started = getEvent(t, tree, started.ID)
+	if _, err := tree.events.Confirm(t.Context(), started.ID, started.Version); !errors.Is(err, event.ErrEventStarted) {
+		t.Errorf("started event: got %v, want ErrEventStarted", err)
+	}
+	checkEventUnchanged(t, tree.events, started)
+	if got := getEvent(t, tree, submitted.ID); got.Status != event.EventSubmitted || got.Version != 2 {
+		t.Errorf("after the refusals: got %s v%d, want submitted v2", got.Status, got.Version)
+	}
+}
+
+func TestEventServiceDecline_BackToDraftWithTheReason(t *testing.T) {
+	tree := newEventTree(t)
+	e := eventWith(t, tree, event.EventSubmitted, false, 14)
+
+	got, err := tree.events.Decline(t.Context(), e.ID, 2, "  The hall is booked for maintenance  ")
+	if err != nil {
+		t.Fatalf("Decline: %v", err)
+	}
+	if got.Status != event.EventDraft || got.Version != 3 || got.SubmittedAt != nil ||
+		got.DeclineReason == nil || *got.DeclineReason != "The hall is booked for maintenance" {
+		t.Errorf("Decline: got %+v; want a draft, version 3, no submitted_at, the trimmed reason", got)
+	}
+	// The slot is free again, and a new submit clears the reason.
+	other := addEvent(t, tree, show(tree.layout.ID, "Cem Adrian", 14))
+	if _, err := tree.events.Submit(t.Context(), other.ID, 1); err != nil {
+		t.Errorf("submit for the declined event's evening: %v", err)
+	}
+	if _, err := tree.events.Withdraw(t.Context(), other.ID, 2); err != nil {
+		t.Fatalf("Withdraw: %v", err)
+	}
+	resubmitted, err := tree.events.Submit(t.Context(), e.ID, 3)
+	if err != nil || resubmitted.DeclineReason != nil {
+		t.Errorf("submit again: got %+v, %v; want submitted without the reason", resubmitted, err)
+	}
+}
+
+func TestEventServiceDecline_RefusalsStoreNothing(t *testing.T) {
+	tree := newEventTree(t)
+	submitted := eventWith(t, tree, event.EventSubmitted, false, 14)
+	submitted = getEvent(t, tree, submitted.ID)
+
+	for name, reason := range map[string]string{
+		"empty":    "   ",
+		"too long": strings.Repeat("x", 2001),
+	} {
+		_, err := tree.events.Decline(t.Context(), submitted.ID, 2, reason)
+		var invalid *event.ValidationError
+		if !errors.As(err, &invalid) || len(invalid.Fields) != 1 || invalid.Fields[0].Field != "reason" {
+			t.Errorf("%s reason: got %v, want a *ValidationError on reason", name, err)
+		}
+	}
+	if _, err := tree.events.Decline(t.Context(), submitted.ID, 2, strings.Repeat("x", 2000)); err != nil {
+		t.Errorf("a reason of 2000 characters: %v", err)
+	}
+
+	if _, err := tree.events.Decline(t.Context(), uuid.New(), 1, "No"); !errors.Is(err, event.ErrEventNotFound) {
+		t.Errorf("unknown event: got %v, want ErrEventNotFound", err)
+	}
+	other := eventWith(t, tree, event.EventSubmitted, false, 15)
+	if _, err := tree.events.Decline(t.Context(), other.ID, 1, "No"); !errors.Is(err, event.ErrVersionMismatch) {
+		t.Errorf("stale version: got %v, want ErrVersionMismatch", err)
+	}
+	draft := addEvent(t, tree, show(tree.layout.ID, "Draft", 16))
+	_, err := tree.events.Decline(t.Context(), draft.ID, 1, "No")
+	checkRefused(t, err, event.EventDecline, event.EventDraft)
+	checkEventUnchanged(t, tree.events, draft)
+	for i, status := range []event.EventStatus{event.EventConfirmed, event.EventAnnounced, event.EventCancelled} {
+		e := eventWith(t, tree, status, false, 17+i)
+		_, err := tree.events.Decline(t.Context(), e.ID, 2, "No")
+		checkRefused(t, err, event.EventDecline, status)
+	}
+}
+
+// The venue confirms while the organizer withdraws, both at version 2: one wins, the other sees
+// the new version (412), never both.
+func TestEventService_ConfirmAndWithdrawAtOnceHaveOneWinner(t *testing.T) {
+	tree := newEventTree(t)
+	e := eventWith(t, tree, event.EventSubmitted, false, 14)
+
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, step := range []func() error{
+		func() error { _, err := tree.events.Confirm(t.Context(), e.ID, 2); return err },
+		func() error { _, err := tree.events.Withdraw(t.Context(), e.ID, 2); return err },
+	} {
+		wg.Go(func() { errs <- step() })
+	}
+	wg.Wait()
+	close(errs)
+	var won, lost int
+	for err := range errs {
+		switch {
+		case err == nil:
+			won++
+		case errors.Is(err, event.ErrVersionMismatch):
+			lost++
+		default:
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if won != 1 || lost != 1 {
+		t.Errorf("got %d winners and %d version mismatches, want 1 and 1", won, lost)
+	}
+	if got := getEvent(t, tree, e.ID); got.Version != 3 {
+		t.Errorf("version: got %d, want 3 (one step stored)", got.Version)
 	}
 }

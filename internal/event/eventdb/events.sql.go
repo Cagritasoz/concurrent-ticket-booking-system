@@ -12,6 +12,56 @@ import (
 	"uuid"
 )
 
+const announceEvent = `-- name: AnnounceEvent :one
+UPDATE events SET
+    status = 'announced',
+    announced_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status = 'confirmed'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type AnnounceEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// AnnounceEvent makes a confirmed event public: it becomes announced and gets its announced_at.
+// Run it after the checks below, with the event and its layout's tree locked.
+func (q *Queries) AnnounceEvent(ctx context.Context, arg AnnounceEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, announceEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const confirmEvent = `-- name: ConfirmEvent :one
 UPDATE events SET
     status = 'confirmed',
@@ -61,6 +111,21 @@ func (q *Queries) ConfirmEvent(ctx context.Context, arg ConfirmEventParams) (Eve
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const countEventTickets = `-- name: CountEventTickets :one
+SELECT count(*) FROM ticket_tiers tt
+JOIN tickets t ON t.tier_id = tt.id
+WHERE tt.event_id = $1
+`
+
+// CountEventTickets counts all the event's tickets, seated and standing, of every tier: an event
+// needs some to be announced, and the hall's capacity has to hold them.
+func (q *Queries) CountEventTickets(ctx context.Context, eventID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countEventTickets, eventID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const createEvent = `-- name: CreateEvent :one
@@ -368,6 +433,41 @@ func (q *Queries) LayoutHasUpcomingEvents(ctx context.Context, layoutID uuid.UUI
 	return exists, err
 }
 
+const listEmptyTiers = `-- name: ListEmptyTiers :many
+
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = $1
+  AND NOT EXISTS (SELECT 1 FROM tickets tk WHERE tk.tier_id = t.id)
+ORDER BY t.created_at, t.id
+`
+
+// What announcing checks (M1 step 10), each listing what is wrong, so the organizer sees every
+// problem at once. Run them with the event locked FOR UPDATE: its tiers, prices and tickets only
+// change with it locked. The sections can't change either: the layout is active and locked FOR
+// SHARE.
+// ListEmptyTiers returns the names of the event's tiers without tickets: no seats or places were
+// given to them, so they would show with nothing to buy. tickets_tier_id_status_idx finds a
+// tier's tickets.
+func (q *Queries) ListEmptyTiers(ctx context.Context, eventID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listEmptyTiers, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEvents = `-- name: ListEvents :many
 SELECT id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at FROM events
 WHERE status = $1
@@ -429,6 +529,47 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOverfullSections = `-- name: ListOverfullSections :many
+SELECT s.name, s.capacity, count(*) AS tickets
+FROM ticket_tiers tt
+JOIN tickets t ON t.tier_id = tt.id
+JOIN sections s ON s.id = t.section_id
+WHERE tt.event_id = $1 AND s.kind = 'standing'
+GROUP BY s.id, s.name, s.capacity, s.position
+HAVING count(*) > s.capacity
+ORDER BY s.position, s.id
+`
+
+type ListOverfullSectionsRow struct {
+	Name     string
+	Capacity *int32
+	Tickets  int64
+}
+
+// ListOverfullSections returns the standing sections that have more of the event's tickets, of
+// all tiers together, than their capacity. Places are checked against it when they are given, but
+// a capacity lowered later (in a layout set back to draft and activated again) is only found here.
+// The tickets are found through the event's tiers (tickets_tier_id_status_idx).
+func (q *Queries) ListOverfullSections(ctx context.Context, eventID uuid.UUID) ([]ListOverfullSectionsRow, error) {
+	rows, err := q.db.Query(ctx, listOverfullSections, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOverfullSectionsRow{}
+	for rows.Next() {
+		var i ListOverfullSectionsRow
+		if err := rows.Scan(&i.Name, &i.Capacity, &i.Tickets); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -502,6 +643,64 @@ func (q *Queries) ListSeriesEvents(ctx context.Context, arg ListSeriesEventsPara
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnpricedTiers = `-- name: ListUnpricedTiers :many
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = $1 AND t.sold_via IN ('single', 'shared')
+  AND NOT EXISTS (SELECT 1 FROM tier_prices p WHERE p.tier_id = t.id)
+ORDER BY t.created_at, t.id
+`
+
+// ListUnpricedTiers returns the names of the event's tiers sold as single tickets (single or
+// shared) that have no price: nothing could be bought in them. A pass_only tier has no prices.
+func (q *Queries) ListUnpricedTiers(ctx context.Context, eventID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUnpricedTiers, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnusedPassOnlyTiers = `-- name: ListUnusedPassOnlyTiers :many
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = $1 AND t.sold_via = 'pass_only'
+  AND NOT EXISTS (SELECT 1 FROM pass_events pe WHERE pe.tier_id = t.id)
+ORDER BY t.created_at, t.id
+`
+
+// ListUnusedPassOnlyTiers returns the names of the event's pass_only tiers no pass takes tickets
+// from: their tickets could never be sold. pass_events_tier_id_idx finds the uses.
+func (q *Queries) ListUnusedPassOnlyTiers(ctx context.Context, eventID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUnusedPassOnlyTiers, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -78,7 +79,7 @@ func TestEventSteps_Refusals(t *testing.T) {
 		t.Fatalf("move to the past: %v", err)
 	}
 	checkProblem(t, eventStep(t, router, draft, "submit", `"1"`), http.StatusConflict,
-		problemJSON(409, "event has started: a date that has passed can't be submitted or confirmed", path(draft, "submit")))
+		problemJSON(409, "event has started: a date that has passed can't be submitted, confirmed or announced", path(draft, "submit")))
 }
 
 func TestConfirmAndDeclineEvent(t *testing.T) {
@@ -131,4 +132,40 @@ func TestDeclineEvent_Refusals(t *testing.T) {
 		problemJSON(409, "can't decline an event with status draft", path))
 	checkProblem(t, eventStep(t, router, id, "confirm", `"1"`), http.StatusConflict,
 		problemJSON(409, "can't confirm an event with status draft", eventPath(id)+"/confirm"))
+}
+
+func TestAnnounceEvent(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	layout := newActiveLayout(t, router, pool)
+	id := postEvent(t, router, eventJSON(layout.ID, "Duman", 14))
+	tierURL := postTier(t, router, eventPath(id)+"/tiers", `{"name": "Floor", "kind": "standing"}`)
+	for i, action := range []string{"submit", "confirm"} {
+		if rec := eventStep(t, router, id, action, fmt.Sprintf(`"%d"`, i+1)); rec.Code != http.StatusOK {
+			t.Fatalf("%s: got %d\n%s", action, rec.Code, rec.Body)
+		}
+	}
+	path := eventPath(id) + "/announce"
+
+	checkProblem(t, eventStep(t, router, id, "announce", `"3"`), http.StatusConflict,
+		problemJSON(409, "event isn't ready to announce: no tickets: give its tiers seats or places; tiers without a price: Floor", path))
+
+	adultID := idOf(postTicketType(t, router, eventPath(id)+"/ticket-types", `{"name": "Adult"}`))
+	postPrice(t, router, tierURL+"/prices", adultID, 45000)
+	var floorID string
+	if err := pool.QueryRow(t.Context(), "SELECT id FROM sections WHERE layout_id = $1", layout.ID).Scan(&floorID); err != nil {
+		t.Fatalf("the Floor section: %v", err)
+	}
+	if rec := put(t, router, tierURL+"/places/"+floorID, `{"places": 100}`); rec.Code != http.StatusOK {
+		t.Fatalf("set places: got %d\n%s", rec.Code, rec.Body)
+	}
+	rec := eventStep(t, router, id, "announce", `"3"`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("announce: got %d\n%s", rec.Code, rec.Body)
+	}
+	checkETag(t, rec, `"4"`)
+	if got := decodeMap(t, rec); got["status"] != "announced" || got["announced_at"] == nil {
+		t.Errorf("announce: got %v; want announced with announced_at", got)
+	}
+	checkProblem(t, eventStep(t, router, id, "announce", `"4"`), http.StatusConflict,
+		problemJSON(409, "can't announce an event with status announced", path))
 }

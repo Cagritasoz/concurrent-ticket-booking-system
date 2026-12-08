@@ -300,6 +300,7 @@ func TestEvent_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		{"submit", sendIfMatch(t, router, http.MethodPost, path+"/submit", `"1"`, "", ""), path + "/submit"},
 		{"withdraw", sendIfMatch(t, router, http.MethodPost, path+"/withdraw", `"1"`, "", ""), path + "/withdraw"},
 		{"confirm", sendIfMatch(t, router, http.MethodPost, path+"/confirm", `"1"`, "", ""), path + "/confirm"},
+		{"announce", sendIfMatch(t, router, http.MethodPost, path+"/announce", `"1"`, "", ""), path + "/announce"},
 		{"decline", sendIfMatch(t, router, http.MethodPost, path+"/decline", `"1"`, "application/json", `{"reason": "No"}`),
 			path + "/decline"},
 	}

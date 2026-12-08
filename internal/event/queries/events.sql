@@ -144,6 +144,68 @@ UPDATE events SET
 WHERE id = @id AND version = @version AND status = 'submitted'
 RETURNING *;
 
+-- name: AnnounceEvent :one
+-- AnnounceEvent makes a confirmed event public: it becomes announced and gets its announced_at.
+-- Run it after the checks below, with the event and its layout's tree locked.
+UPDATE events SET
+    status = 'announced',
+    announced_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = @id AND version = @version AND status = 'confirmed'
+RETURNING *;
+
+-- What announcing checks (M1 step 10), each listing what is wrong, so the organizer sees every
+-- problem at once. Run them with the event locked FOR UPDATE: its tiers, prices and tickets only
+-- change with it locked. The sections can't change either: the layout is active and locked FOR
+-- SHARE.
+
+-- name: ListEmptyTiers :many
+-- ListEmptyTiers returns the names of the event's tiers without tickets: no seats or places were
+-- given to them, so they would show with nothing to buy. tickets_tier_id_status_idx finds a
+-- tier's tickets.
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = @event_id
+  AND NOT EXISTS (SELECT 1 FROM tickets tk WHERE tk.tier_id = t.id)
+ORDER BY t.created_at, t.id;
+
+-- name: ListUnpricedTiers :many
+-- ListUnpricedTiers returns the names of the event's tiers sold as single tickets (single or
+-- shared) that have no price: nothing could be bought in them. A pass_only tier has no prices.
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = @event_id AND t.sold_via IN ('single', 'shared')
+  AND NOT EXISTS (SELECT 1 FROM tier_prices p WHERE p.tier_id = t.id)
+ORDER BY t.created_at, t.id;
+
+-- name: ListUnusedPassOnlyTiers :many
+-- ListUnusedPassOnlyTiers returns the names of the event's pass_only tiers no pass takes tickets
+-- from: their tickets could never be sold. pass_events_tier_id_idx finds the uses.
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = @event_id AND t.sold_via = 'pass_only'
+  AND NOT EXISTS (SELECT 1 FROM pass_events pe WHERE pe.tier_id = t.id)
+ORDER BY t.created_at, t.id;
+
+-- name: ListOverfullSections :many
+-- ListOverfullSections returns the standing sections that have more of the event's tickets, of
+-- all tiers together, than their capacity. Places are checked against it when they are given, but
+-- a capacity lowered later (in a layout set back to draft and activated again) is only found here.
+-- The tickets are found through the event's tiers (tickets_tier_id_status_idx).
+SELECT s.name, s.capacity, count(*) AS tickets
+FROM ticket_tiers tt
+JOIN tickets t ON t.tier_id = tt.id
+JOIN sections s ON s.id = t.section_id
+WHERE tt.event_id = @event_id AND s.kind = 'standing'
+GROUP BY s.id, s.name, s.capacity, s.position
+HAVING count(*) > s.capacity
+ORDER BY s.position, s.id;
+
+-- name: CountEventTickets :one
+-- CountEventTickets counts all the event's tickets, seated and standing, of every tier: an event
+-- needs some to be announced, and the hall's capacity has to hold them.
+SELECT count(*) FROM ticket_tiers tt
+JOIN tickets t ON t.tier_id = tt.id
+WHERE tt.event_id = @event_id;
+
 -- name: DeleteEvent :execrows
 -- DeleteEvent deletes the event if it still has the expected version and isn't announced or
 -- cancelled, and returns the number of deleted rows: 0 means no event has this id, its version is

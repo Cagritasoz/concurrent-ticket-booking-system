@@ -40,8 +40,8 @@
 - **In progress:** part 6 of M1, step 10 (the event lifecycle), in six stops: the status table,
   submit and withdraw, confirm and decline, announce with its checks, reschedule, and an event's
   tickets.
-- **Next:** announce with its checks (stop 4); the status table, submit, withdraw, confirm and
-  decline are done.
+- **Next:** reschedule (stop 5); the status table, submit, withdraw, confirm, decline and
+  announce are done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -567,6 +567,16 @@ standing section.
   characters), goes back to draft with it and frees the slot. Tests: each step and refusal, the
   reason's limits, the slot held after confirm and freed after decline, a confirm and a withdraw
   at the same moment (one winner), the endpoints, each checked by a mutation.
+  Announce (`POST /events/{id}/announce`): locks the layout's tree and the event like submit,
+  refuses a start that has passed, and lists every reason the event isn't ready in one 409
+  (`*AnnounceError`): no tickets at all, tiers without tickets, `single` or `shared` tiers without a
+  price, `pass_only` tiers no pass uses,
+  standing sections with more tickets than their capacity, more tickets than the hall's capacity.
+  Tests: a ready event (at exactly the section's and the hall's capacity), an event without
+  tickets (without tiers, with an empty tier, then with one ticket), every problem listed
+  and then fixed, each refusal storing nothing (a layout that isn't active too), a price deleted
+  while the announce waits for the event's lock, a hall's capacity lowered while it waits for the
+  hall's, the endpoint, each checked by a mutation.
 
 ### Planned M1 endpoints
 

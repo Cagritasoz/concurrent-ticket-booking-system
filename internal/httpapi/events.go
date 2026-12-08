@@ -148,6 +148,12 @@ func (h eventHandler) submit(c *gin.Context) {
 	h.step(c, h.service.Submit)
 }
 
+// announce handles POST /api/v1/admin/events/:id/announce of the version named in If-Match: a
+// confirmed event that passes every check becomes public.
+func (h eventHandler) announce(c *gin.Context) {
+	h.step(c, h.service.Announce)
+}
+
 // withdraw handles POST /api/v1/admin/events/:id/withdraw of the version named in If-Match: a
 // submitted or confirmed event goes back to draft and frees the slot.
 func (h eventHandler) withdraw(c *gin.Context) {

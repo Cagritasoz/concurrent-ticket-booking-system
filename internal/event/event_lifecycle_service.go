@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -163,6 +164,167 @@ func (s *EventService) Decline(ctx context.Context, id uuid.UUID, version int, r
 		return Event{}, err
 	}
 	return declined, nil
+}
+
+// AnnounceError is why a confirmed event isn't ready to be announced, every problem at once, so
+// the organizer can fix them all before trying again. httpapi turns it into 409 Conflict.
+type AnnounceError struct {
+	// NoTickets is set when the event has no tickets at all: none of its tiers (if any) has seats or
+	// places, so it would have nothing to sell. EmptyTiers is then left out, as it would only repeat it.
+	NoTickets bool
+	// EmptyTiers are tiers without tickets (no seats or places), when the event has some elsewhere.
+	EmptyTiers []string
+	// UnpricedTiers are tiers sold as single tickets (single or shared) without a price.
+	UnpricedTiers []string
+	// UnusedPassOnlyTiers are pass_only tiers no pass takes tickets from.
+	UnusedPassOnlyTiers []string
+	// OverfullSections are standing sections with more tickets than their capacity.
+	OverfullSections []OverfullSection
+	// HallOverCapacity is set when all the event's tickets together are more than the hall holds.
+	HallOverCapacity *Overfull
+}
+
+// Overfull is a capacity and the tickets that are over it.
+type Overfull struct {
+	Capacity int
+	Tickets  int
+}
+
+// OverfullSection is a standing section with more tickets than its capacity.
+type OverfullSection struct {
+	Name string
+	Overfull
+}
+
+// Problems returns each problem as a sentence, in a fixed order.
+func (e *AnnounceError) Problems() []string {
+	var problems []string
+	if e.NoTickets {
+		problems = append(problems, "no tickets: give its tiers seats or places")
+	}
+	if len(e.EmptyTiers) > 0 {
+		problems = append(problems, "tiers without tickets: "+strings.Join(e.EmptyTiers, ", "))
+	}
+	if len(e.UnpricedTiers) > 0 {
+		problems = append(problems, "tiers without a price: "+strings.Join(e.UnpricedTiers, ", "))
+	}
+	if len(e.UnusedPassOnlyTiers) > 0 {
+		problems = append(problems, "pass_only tiers no pass uses: "+strings.Join(e.UnusedPassOnlyTiers, ", "))
+	}
+	for _, s := range e.OverfullSections {
+		problems = append(problems, fmt.Sprintf("%s holds %d but has %d tickets", s.Name, s.Capacity, s.Tickets))
+	}
+	if h := e.HallOverCapacity; h != nil {
+		problems = append(problems, fmt.Sprintf("the hall holds %d but the event has %d tickets", h.Capacity, h.Tickets))
+	}
+	return problems
+}
+
+func (e *AnnounceError) Error() string {
+	return "event isn't ready to announce: " + strings.Join(e.Problems(), "; ")
+}
+
+// Announce makes a confirmed event public and returns it as stored: announced, its tickets for
+// sale between on_sale_at and off_sale_at (bookings come in M3). It fails, storing nothing, with
+// ErrEventNotFound, ErrVersionMismatch, a *TransitionError if it isn't confirmed, ErrVenueArchived,
+// ErrHallArchived, ErrLayoutArchived or ErrLayoutNotActive (which a confirmed event's layout
+// shouldn't be: this checks it rather than assumes it), ErrEventStarted, or an *AnnounceError
+// listing every reason it isn't ready:
+//
+//   - the event has tickets, and every tier has some, so there is something to buy in each;
+//   - every tier sold as single tickets has a price, and every pass_only tier is used by a pass,
+//     so every ticket can be sold one way or the other;
+//   - each standing section's tickets fit its capacity, and all the tickets fit the hall's
+//     capacity (when the hall has one).
+//
+// Locks, as for Submit: the layout's tree with shared locks, then the event FOR UPDATE. Tiers,
+// prices and tickets only change with the event locked FOR UPDATE (and not at all once it is
+// announced), the sections can't change while the layout is active and locked, and the hall's
+// capacity can't while the hall is locked; so the checks hold at the commit. Two of them only hold
+// at that moment: a draft pass can still drop a pass_only tier afterwards, and the hall's capacity
+// can still be lowered. What may change after announcing is M1 step 11's (the edit rules).
+func (s *EventService) Announce(ctx context.Context, id uuid.UUID, version int) (Event, error) {
+	expected := toVersion(version)
+	var announced Event
+	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+
+		row, err := q.GetEvent(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrEventNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("get event %s: %w", id, err)
+		}
+		layout, err := lockActiveLayout(ctx, q, row.LayoutID)
+		if err != nil {
+			return err
+		}
+		row, err = lockForStep(ctx, q, id, expected, EventAnnounce)
+		if err != nil {
+			return err
+		}
+		if !row.StartsAt.After(s.now()) {
+			return ErrEventStarted
+		}
+		if err := checkReadyToAnnounce(ctx, q, id, layout.HallID); err != nil {
+			return err
+		}
+
+		stored, err := q.AnnounceEvent(ctx, eventdb.AnnounceEventParams{ID: id, Version: row.Version})
+		if err != nil {
+			return fmt.Errorf("announce event %s: %w", id, err)
+		}
+		announced = toEvent(stored)
+		return nil
+	})
+	if err != nil {
+		return Event{}, err
+	}
+	return announced, nil
+}
+
+// checkReadyToAnnounce runs every check of Announce and returns an *AnnounceError with all that
+// failed, or nil. Run it with the event and its layout's tree locked (see Announce).
+func checkReadyToAnnounce(ctx context.Context, q *eventdb.Queries, id, hallID uuid.UUID) error {
+	var problems AnnounceError
+	tickets, err := q.CountEventTickets(ctx, id)
+	if err != nil {
+		return fmt.Errorf("count tickets of event %s: %w", id, err)
+	}
+	if tickets == 0 {
+		problems.NoTickets = true
+	} else if problems.EmptyTiers, err = q.ListEmptyTiers(ctx, id); err != nil {
+		return fmt.Errorf("check tickets of the tiers of event %s: %w", id, err)
+	}
+	if problems.UnpricedTiers, err = q.ListUnpricedTiers(ctx, id); err != nil {
+		return fmt.Errorf("check prices of event %s: %w", id, err)
+	}
+	if problems.UnusedPassOnlyTiers, err = q.ListUnusedPassOnlyTiers(ctx, id); err != nil {
+		return fmt.Errorf("check pass_only tiers of event %s: %w", id, err)
+	}
+	overfull, err := q.ListOverfullSections(ctx, id)
+	if err != nil {
+		return fmt.Errorf("check sections of event %s: %w", id, err)
+	}
+	for _, s := range overfull {
+		// A standing section always has a capacity (sections_capacity_only_standing).
+		problems.OverfullSections = append(problems.OverfullSections,
+			OverfullSection{Name: s.Name, Overfull: Overfull{Capacity: int(*s.Capacity), Tickets: int(s.Tickets)}})
+	}
+
+	hall, err := q.GetHall(ctx, hallID) // locked FOR SHARE by lockActiveLayout
+	if err != nil {
+		return fmt.Errorf("get hall %s: %w", hallID, err)
+	}
+	if hall.Capacity != nil && tickets > int64(*hall.Capacity) {
+		problems.HallOverCapacity = &Overfull{Capacity: int(*hall.Capacity), Tickets: int(tickets)}
+	}
+
+	if len(problems.Problems()) > 0 {
+		return &problems
+	}
+	return nil
 }
 
 // lockForStep locks the event (FOR UPDATE) in the transaction of q and checks the step is allowed

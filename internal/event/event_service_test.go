@@ -479,6 +479,7 @@ func TestEventService_DatabaseFailureIsNoneOfTheModulesErrors(t *testing.T) {
 		"Withdraw": func() error { _, err := tree.events.Withdraw(t.Context(), e.ID, 1); return err },
 		"Confirm":  func() error { _, err := tree.events.Confirm(t.Context(), e.ID, 1); return err },
 		"Decline":  func() error { _, err := tree.events.Decline(t.Context(), e.ID, 1, "No"); return err },
+		"Announce": func() error { _, err := tree.events.Announce(t.Context(), e.ID, 1); return err },
 	}
 	moduleErrors := []error{
 		event.ErrEventNotFound, event.ErrEventNotDraft, event.ErrEventAnnounced, event.ErrLayoutNotActive,
@@ -488,8 +489,9 @@ func TestEventService_DatabaseFailureIsNoneOfTheModulesErrors(t *testing.T) {
 	for name, call := range calls {
 		err := call()
 		var invalid *event.ValidationError
+		var notReady *event.AnnounceError
 		var refused *event.TransitionError
-		if err == nil || errors.As(err, &invalid) || errors.As(err, &refused) {
+		if err == nil || errors.As(err, &invalid) || errors.As(err, &refused) || errors.As(err, &notReady) {
 			t.Errorf("%s: got %v, want a database error", name, err)
 			continue
 		}

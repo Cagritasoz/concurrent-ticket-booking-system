@@ -109,6 +109,8 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	admin.GET("/events/:id", eventRoutes.get)
 	admin.PATCH("/events/:id", eventRoutes.update)
 	admin.DELETE("/events/:id", eventRoutes.delete)
+	admin.POST("/events/:id/submit", eventRoutes.submit)
+	admin.POST("/events/:id/withdraw", eventRoutes.withdraw)
 
 	seriesRoutes := seriesHandler{service: series, events: events, logger: logger}
 	admin.POST("/series", seriesRoutes.create)

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -134,6 +135,37 @@ func (h eventHandler) update(c *gin.Context) {
 		patch.apply(in, times)
 		return nil
 	})
+	if err != nil {
+		writeServiceError(c, h.logger, err)
+		return
+	}
+	writeEvent(c, http.StatusOK, e)
+}
+
+// submit handles POST /api/v1/admin/events/:id/submit of the version named in If-Match: a draft
+// is sent to the venue and takes the hall's time slot.
+func (h eventHandler) submit(c *gin.Context) {
+	h.step(c, h.service.Submit)
+}
+
+// withdraw handles POST /api/v1/admin/events/:id/withdraw of the version named in If-Match: a
+// submitted or confirmed event goes back to draft and frees the slot.
+func (h eventHandler) withdraw(c *gin.Context) {
+	h.step(c, h.service.Withdraw)
+}
+
+// step is the shared body of the lifecycle's requests without a body, like
+// layoutHandler.changeStatus: it answers 200 with the event as stored and its new ETag.
+func (h eventHandler) step(c *gin.Context, op func(context.Context, uuid.UUID, int) (event.Event, error)) {
+	id, ok := eventID(c)
+	if !ok {
+		return
+	}
+	version, ok := ifMatchVersion(c)
+	if !ok {
+		return
+	}
+	e, err := op(c.Request.Context(), id, version)
 	if err != nil {
 		writeServiceError(c, h.logger, err)
 		return

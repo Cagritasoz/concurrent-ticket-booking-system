@@ -15,8 +15,8 @@ import (
 )
 
 // EventService holds the rules for events, like LayoutService for layouts. It is safe for
-// concurrent use; one instance serves every request. In M1 step 8 it creates and changes drafts;
-// the lifecycle (submit, confirm, announce, ...) comes in M1 step 10.
+// concurrent use; one instance serves every request. It creates and changes drafts, and moves events
+// through their lifecycle (event_lifecycle_service.go).
 //
 // An event is created in, or moved to, an active layout of an active hall and venue. The layout's
 // tree is locked with shared locks (FOR SHARE) while it is checked, the parent before the child as

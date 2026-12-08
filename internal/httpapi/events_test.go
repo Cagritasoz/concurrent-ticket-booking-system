@@ -297,6 +297,8 @@ func TestEvent_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		{"GET", get(t, router, path), path},
 		{"PATCH", patch(t, router, path, `"1"`, `{"name": "X"}`), path},
 		{"DELETE", sendIfMatch(t, router, http.MethodDelete, path, `"1"`, "", ""), path},
+		{"submit", sendIfMatch(t, router, http.MethodPost, path+"/submit", `"1"`, "", ""), path + "/submit"},
+		{"withdraw", sendIfMatch(t, router, http.MethodPost, path+"/withdraw", `"1"`, "", ""), path + "/withdraw"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

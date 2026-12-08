@@ -1,0 +1,82 @@
+package httpapi
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// The event lifecycle through the API (M1 step 10): each step is a POST without a body to
+// /events/{id}/{action}, with If-Match, answered with the event as stored and its new ETag.
+
+// eventStep sends a lifecycle step with If-Match.
+func eventStep(t *testing.T, router http.Handler, id, action, ifMatch string) *httptest.ResponseRecorder {
+	t.Helper()
+	return sendIfMatch(t, router, http.MethodPost, eventPath(id)+"/"+action, ifMatch, "", "")
+}
+
+func TestSubmitAndWithdrawEvent(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	layout := newActiveLayout(t, router, pool)
+	id := postEvent(t, router, eventJSON(layout.ID, "Duman", 14))
+
+	rec := eventStep(t, router, id, "submit", `"1"`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit: got %d\n%s", rec.Code, rec.Body)
+	}
+	checkETag(t, rec, `"2"`)
+	if got := decodeMap(t, rec); got["status"] != "submitted" || got["submitted_at"] == nil {
+		t.Errorf("submit: got %v; want submitted with submitted_at", got)
+	}
+
+	rec = eventStep(t, router, id, "withdraw", `"2"`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("withdraw: got %d\n%s", rec.Code, rec.Body)
+	}
+	checkETag(t, rec, `"3"`)
+	if got := decodeMap(t, rec); got["status"] != "draft" || got["submitted_at"] != nil {
+		t.Errorf("withdraw: got %v; want a draft without submitted_at", got)
+	}
+}
+
+func TestEventSteps_Refusals(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	layout := newActiveLayout(t, router, pool)
+	held := postEvent(t, router, eventJSON(layout.ID, "Duman", 14))
+	if rec := eventStep(t, router, held, "submit", `"1"`); rec.Code != http.StatusOK {
+		t.Fatalf("submit: got %d\n%s", rec.Code, rec.Body)
+	}
+	sameEvening := postEvent(t, router, eventJSON(layout.ID, "Cem Adrian", 14))
+	draft := postEvent(t, router, eventJSON(layout.ID, "Draft", 20))
+	unknown := "0193a1c2-0000-7000-8000-000000000000"
+	path := func(id, action string) string { return eventPath(id) + "/" + action }
+
+	for _, tt := range []struct {
+		name, id, action, ifMatch string
+		status                    int
+		detail                    string
+	}{
+		{"submit a held evening", sameEvening, "submit", `"1"`, http.StatusConflict,
+			"another event holds the hall at this time: choose another time, or withdraw that event"},
+		{"submit twice", held, "submit", `"2"`, http.StatusConflict, "can't submit an event with status submitted"},
+		{"withdraw a draft", draft, "withdraw", `"1"`, http.StatusConflict, "can't withdraw an event with status draft"},
+		{"stale version", draft, "submit", `"5"`, http.StatusPreconditionFailed, versionMismatchDetail},
+		{"unknown event", unknown, "withdraw", `"1"`, http.StatusNotFound, "event not found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			checkProblem(t, eventStep(t, router, tt.id, tt.action, tt.ifMatch), tt.status,
+				problemJSON(tt.status, tt.detail, path(tt.id, tt.action)))
+		})
+	}
+	if rec := eventStep(t, router, draft, "submit", ""); rec.Code != http.StatusPreconditionRequired {
+		t.Errorf("without If-Match: got %d, want 428", rec.Code)
+	}
+
+	// An event whose start has passed.
+	if _, err := pool.Exec(t.Context(), `UPDATE events SET starts_at = '2025-05-01T20:00:00Z',
+		ends_at = '2025-05-01T23:00:00Z' WHERE id = $1`, draft); err != nil {
+		t.Fatalf("move to the past: %v", err)
+	}
+	checkProblem(t, eventStep(t, router, draft, "submit", `"1"`), http.StatusConflict,
+		problemJSON(409, "event has started: move it to a later date before submitting it", path(draft, "submit")))
+}

@@ -84,6 +84,41 @@ UPDATE events SET
 WHERE id = @id AND version = @version AND status = 'draft'
 RETURNING *;
 
+-- The lifecycle (M1 step 10). Each step is its own compare-and-set query: it names the status it
+-- moves from (with the version), so of two requests at the same moment only one can act on it;
+-- the service decides first, from the status table (event_lifecycle.go), whether the step is
+-- allowed. pgx.ErrNoRows means no row matched: run them after GetEventForUpdate, which tells the
+-- cases apart. The CHECKs keep the times in line with the status (events_submitted_at_matches_status
+-- and the others).
+
+-- name: SubmitEvent :one
+-- SubmitEvent sends a draft to the venue: it becomes submitted, gets its submitted_at and loses
+-- the reason of an earlier decline. From now on it holds the hall's time slot: an event of the
+-- same hall that already holds an overlapping one breaks events_no_overlap_in_hall (23P01). That
+-- is decided by the update itself, so two submits for one slot can't both get it, however close
+-- together they come: the second waits for the first to commit and is then refused.
+UPDATE events SET
+    status = 'submitted',
+    submitted_at = now(),
+    decline_reason = NULL,
+    version = version + 1,
+    updated_at = now()
+WHERE id = @id AND version = @version AND status = 'draft'
+RETURNING *;
+
+-- name: WithdrawEvent :one
+-- WithdrawEvent takes a submitted or confirmed event back to draft, at the organizer's request:
+-- its submitted_at and confirmed_at are cleared, and it frees the hall's time slot (and, once no
+-- other event of the layout is past draft, the layout).
+UPDATE events SET
+    status = 'draft',
+    submitted_at = NULL,
+    confirmed_at = NULL,
+    version = version + 1,
+    updated_at = now()
+WHERE id = @id AND version = @version AND status IN ('submitted', 'confirmed')
+RETURNING *;
+
 -- name: DeleteEvent :execrows
 -- DeleteEvent deletes the event if it still has the expected version and isn't announced or
 -- cancelled, and returns the number of deleted rows: 0 means no event has this id, its version is

@@ -405,6 +405,67 @@ func (q *Queries) ListSeriesEvents(ctx context.Context, arg ListSeriesEventsPara
 	return items, nil
 }
 
+const submitEvent = `-- name: SubmitEvent :one
+
+UPDATE events SET
+    status = 'submitted',
+    submitted_at = now(),
+    decline_reason = NULL,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status = 'draft'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type SubmitEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// The lifecycle (M1 step 10). Each step is its own compare-and-set query: it names the status it
+// moves from (with the version), so of two requests at the same moment only one can act on it;
+// the service decides first, from the status table (event_lifecycle.go), whether the step is
+// allowed. pgx.ErrNoRows means no row matched: run them after GetEventForUpdate, which tells the
+// cases apart. The CHECKs keep the times in line with the status (events_submitted_at_matches_status
+// and the others).
+// SubmitEvent sends a draft to the venue: it becomes submitted, gets its submitted_at and loses
+// the reason of an earlier decline. From now on it holds the hall's time slot: an event of the
+// same hall that already holds an overlapping one breaks events_no_overlap_in_hall (23P01). That
+// is decided by the update itself, so two submits for one slot can't both get it, however close
+// together they come: the second waits for the first to commit and is then refused.
+func (q *Queries) SubmitEvent(ctx context.Context, arg SubmitEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, submitEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateEvent = `-- name: UpdateEvent :one
 UPDATE events SET
     layout_id = $1,
@@ -540,4 +601,56 @@ func (q *Queries) VenueHasUpcomingEvents(ctx context.Context, venueID uuid.UUID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const withdrawEvent = `-- name: WithdrawEvent :one
+UPDATE events SET
+    status = 'draft',
+    submitted_at = NULL,
+    confirmed_at = NULL,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status IN ('submitted', 'confirmed')
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type WithdrawEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// WithdrawEvent takes a submitted or confirmed event back to draft, at the organizer's request:
+// its submitted_at and confirmed_at are cleared, and it frees the hall's time slot (and, once no
+// other event of the layout is past draft, the layout).
+func (q *Queries) WithdrawEvent(ctx context.Context, arg WithdrawEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, withdrawEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

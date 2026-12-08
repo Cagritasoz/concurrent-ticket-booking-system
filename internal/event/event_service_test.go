@@ -50,7 +50,8 @@ func addEvent(t *testing.T, tree eventTree, in event.EventInput) event.Event {
 	return e
 }
 
-// setStatus moves an event to a status with plain SQL; the lifecycle comes in M1 step 10.
+// setStatus moves an event to a status with plain SQL, to set up a test without going through
+// each lifecycle step.
 func setStatus(t *testing.T, tree eventTree, id uuid.UUID, status event.EventStatus) {
 	t.Helper()
 	_, err := tree.pool.Exec(t.Context(), `UPDATE events SET status = $2, version = version + 1,
@@ -473,16 +474,20 @@ func TestEventService_DatabaseFailureIsNoneOfTheModulesErrors(t *testing.T) {
 			_, err := tree.events.Update(t.Context(), e.ID, 1, func(*event.EventInput) error { return nil })
 			return err
 		},
-		"Delete": func() error { return tree.events.Delete(t.Context(), e.ID, 1) },
+		"Delete":   func() error { return tree.events.Delete(t.Context(), e.ID, 1) },
+		"Submit":   func() error { _, err := tree.events.Submit(t.Context(), e.ID, 1); return err },
+		"Withdraw": func() error { _, err := tree.events.Withdraw(t.Context(), e.ID, 1); return err },
 	}
 	moduleErrors := []error{
 		event.ErrEventNotFound, event.ErrEventNotDraft, event.ErrEventAnnounced, event.ErrLayoutNotActive,
 		event.ErrLayoutArchived, event.ErrHallArchived, event.ErrVenueArchived, event.ErrVersionMismatch,
+		event.ErrHallSlotTaken, event.ErrEventStarted,
 	}
 	for name, call := range calls {
 		err := call()
 		var invalid *event.ValidationError
-		if err == nil || errors.As(err, &invalid) {
+		var refused *event.TransitionError
+		if err == nil || errors.As(err, &invalid) || errors.As(err, &refused) {
 			t.Errorf("%s: got %v, want a database error", name, err)
 			continue
 		}

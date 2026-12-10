@@ -708,6 +708,82 @@ func (q *Queries) ListUnusedPassOnlyTiers(ctx context.Context, eventID uuid.UUID
 	return items, nil
 }
 
+const rescheduleEvent = `-- name: RescheduleEvent :one
+UPDATE events SET
+    starts_at = $1,
+    ends_at = $2,
+    doors_open_at = $3,
+    hall_reserved_from = $4,
+    hall_reserved_until = $5,
+    on_sale_at = $6,
+    off_sale_at = $7,
+    rescheduled_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = $8 AND version = $9 AND status = 'announced'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type RescheduleEventParams struct {
+	StartsAt          time.Time
+	EndsAt            time.Time
+	DoorsOpenAt       *time.Time
+	HallReservedFrom  *time.Time
+	HallReservedUntil *time.Time
+	OnSaleAt          *time.Time
+	OffSaleAt         *time.Time
+	ID                uuid.UUID
+	Version           int32
+}
+
+// RescheduleEvent changes the times of an announced event, which stays announced, and sets
+// rescheduled_at. Its tickets stay valid for the new date. The new time is checked against the
+// hall's other events by the update itself (events_no_overlap_in_hall, 23P01), as for a submit, so
+// two changes at the same moment can't both take one evening. The times are checked by the table's
+// CHECKs too, like UpdateEvent's.
+func (q *Queries) RescheduleEvent(ctx context.Context, arg RescheduleEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, rescheduleEvent,
+		arg.StartsAt,
+		arg.EndsAt,
+		arg.DoorsOpenAt,
+		arg.HallReservedFrom,
+		arg.HallReservedUntil,
+		arg.OnSaleAt,
+		arg.OffSaleAt,
+		arg.ID,
+		arg.Version,
+	)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const submitEvent = `-- name: SubmitEvent :one
 
 UPDATE events SET

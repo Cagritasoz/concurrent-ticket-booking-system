@@ -155,6 +155,26 @@ UPDATE events SET
 WHERE id = @id AND version = @version AND status = 'confirmed'
 RETURNING *;
 
+-- name: RescheduleEvent :one
+-- RescheduleEvent changes the times of an announced event, which stays announced, and sets
+-- rescheduled_at. Its tickets stay valid for the new date. The new time is checked against the
+-- hall's other events by the update itself (events_no_overlap_in_hall, 23P01), as for a submit, so
+-- two changes at the same moment can't both take one evening. The times are checked by the table's
+-- CHECKs too, like UpdateEvent's.
+UPDATE events SET
+    starts_at = @starts_at,
+    ends_at = @ends_at,
+    doors_open_at = @doors_open_at,
+    hall_reserved_from = @hall_reserved_from,
+    hall_reserved_until = @hall_reserved_until,
+    on_sale_at = @on_sale_at,
+    off_sale_at = @off_sale_at,
+    rescheduled_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = @id AND version = @version AND status = 'announced'
+RETURNING *;
+
 -- What announcing checks (M1 step 10), each listing what is wrong, so the organizer sees every
 -- problem at once. Run them with the event locked FOR UPDATE: its tiers, prices and tickets only
 -- change with it locked. The sections can't change either: the layout is active and locked FOR

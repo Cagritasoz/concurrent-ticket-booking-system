@@ -40,8 +40,8 @@
 - **In progress:** part 6 of M1, step 10 (the event lifecycle), in six stops: the status table,
   submit and withdraw, confirm and decline, announce with its checks, reschedule, and an event's
   tickets.
-- **Next:** reschedule (stop 5); the status table, submit, withdraw, confirm, decline and
-  announce are done.
+- **Next:** an event's tickets, `GET /events/{id}/tickets` (stop 6); the status table, submit,
+  withdraw, confirm, decline, announce and reschedule are done.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -577,6 +577,12 @@ standing section.
   and then fixed, each refusal storing nothing (a layout that isn't active too), a price deleted
   while the announce waits for the event's lock, a hall's capacity lowered while it waits for the
   hall's, the endpoint, each checked by a mutation.
+  Reschedule (`POST /events/{id}/reschedule`, a JSON Merge Patch of the times only): the event
+  stays announced with `rescheduled_at`; the new times follow the draft rules with the start in
+  the future; `on_sale_at` can't change once sales have opened, `off_sale_at` always can; the slot
+  is checked by the update; same times store nothing. Tests: a move (old evening freed, new one
+  held), same times, each refusal storing nothing, the sales rule, two moves to one evening (the
+  second waits and is refused), the endpoint, each checked by a mutation.
 
 ### Planned M1 endpoints
 

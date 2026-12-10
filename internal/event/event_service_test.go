@@ -480,6 +480,10 @@ func TestEventService_DatabaseFailureIsNoneOfTheModulesErrors(t *testing.T) {
 		"Confirm":  func() error { _, err := tree.events.Confirm(t.Context(), e.ID, 1); return err },
 		"Decline":  func() error { _, err := tree.events.Decline(t.Context(), e.ID, 1, "No"); return err },
 		"Announce": func() error { _, err := tree.events.Announce(t.Context(), e.ID, 1); return err },
+		"Reschedule": func() error {
+			_, err := tree.events.Reschedule(t.Context(), e.ID, 1, func(*event.EventTimes) error { return nil })
+			return err
+		},
 	}
 	moduleErrors := []error{
 		event.ErrEventNotFound, event.ErrEventNotDraft, event.ErrEventAnnounced, event.ErrLayoutNotActive,

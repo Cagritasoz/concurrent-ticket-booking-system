@@ -154,6 +154,61 @@ func (h eventHandler) announce(c *gin.Context) {
 	h.step(c, h.service.Announce)
 }
 
+// rescheduleRequest is the shape of POST /events/{id}/reschedule's body: a JSON Merge Patch of
+// the event's times only. decodeStrict checks the body against it, so any other field (the name,
+// the layout, the currency) is a 400: an announced event changes nothing else this way.
+type rescheduleRequest struct {
+	StartsAt          *string `json:"starts_at"`
+	EndsAt            *string `json:"ends_at"`
+	DoorsOpenAt       *string `json:"doors_open_at"`
+	HallReservedFrom  *string `json:"hall_reserved_from"`
+	HallReservedUntil *string `json:"hall_reserved_until"`
+	OnSaleAt          *string `json:"on_sale_at"`
+	OffSaleAt         *string `json:"off_sale_at"`
+}
+
+// reschedule handles POST /api/v1/admin/events/:id/reschedule of the version named in If-Match:
+// an announced event gets new times (only those sent change; null clears an optional one) and
+// stays announced.
+func (h eventHandler) reschedule(c *gin.Context) {
+	id, ok := eventID(c)
+	if !ok {
+		return
+	}
+	version, ok := ifMatchVersion(c)
+	if !ok {
+		return
+	}
+	body, ok := readBody(c, mergePatchContentType, jsonContentType)
+	if !ok {
+		return
+	}
+	if !decodeStrict(c, body, &rescheduleRequest{}) {
+		return
+	}
+	var patch eventPatch
+	if err := json.Unmarshal(body, &patch); err != nil {
+		// Can't happen for a body that passed the check above, so it would be our bug (500).
+		writeServiceError(c, h.logger, fmt.Errorf("decode reschedule: %w", err))
+		return
+	}
+	times, problems := patch.times()
+	if len(problems) > 0 {
+		writeValidationProblem(c, problems)
+		return
+	}
+
+	e, err := h.service.Reschedule(c.Request.Context(), id, version, func(t *event.EventTimes) error {
+		times.apply(t)
+		return nil
+	})
+	if err != nil {
+		writeServiceError(c, h.logger, err)
+		return
+	}
+	writeEvent(c, http.StatusOK, e)
+}
+
 // withdraw handles POST /api/v1/admin/events/:id/withdraw of the version named in If-Match: a
 // submitted or confirmed event goes back to draft and frees the slot.
 func (h eventHandler) withdraw(c *gin.Context) {
@@ -366,6 +421,19 @@ func (p eventPatch) apply(in *event.EventInput, t eventPatchTimes) {
 	setOptional(t.offSaleAt, &in.OffSaleAt)
 	setRequired(p.Currency, &in.Currency)
 	setOptional(p.PerCustomerLimit, &in.PerCustomerLimit)
+}
+
+// apply changes the event's times by the parsed patch, as eventPatch.apply does for the same
+// fields: null clears an optional time, and empties a required one (the service says "is
+// required").
+func (t eventPatchTimes) apply(times *event.EventTimes) {
+	setRequired(t.startsAt, &times.StartsAt)
+	setRequired(t.endsAt, &times.EndsAt)
+	setOptional(t.doorsOpenAt, &times.DoorsOpenAt)
+	setOptional(t.reservedFrom, &times.HallReservedFrom)
+	setOptional(t.reservedUntil, &times.HallReservedUntil)
+	setOptional(t.onSaleAt, &times.OnSaleAt)
+	setOptional(t.offSaleAt, &times.OffSaleAt)
 }
 
 // eventResponse is the JSON form of an event. Times are in UTC; a client shows them in the

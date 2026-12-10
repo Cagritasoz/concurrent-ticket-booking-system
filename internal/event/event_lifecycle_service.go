@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -325,6 +326,117 @@ func checkReadyToAnnounce(ctx context.Context, q *eventdb.Queries, id, hallID uu
 		return &problems
 	}
 	return nil
+}
+
+// EventTimes are the times a reschedule can change: the show, the doors, the hall's reservation
+// and the sales window. Nothing else about an announced event changes with them.
+type EventTimes struct {
+	StartsAt          time.Time
+	EndsAt            time.Time
+	DoorsOpenAt       *time.Time
+	HallReservedFrom  *time.Time
+	HallReservedUntil *time.Time
+	OnSaleAt          *time.Time
+	OffSaleAt         *time.Time
+}
+
+// times returns the event's times.
+func (e Event) times() EventTimes {
+	return EventTimes{StartsAt: e.StartsAt, EndsAt: e.EndsAt, DoorsOpenAt: e.DoorsOpenAt,
+		HallReservedFrom: e.HallReservedFrom, HallReservedUntil: e.HallReservedUntil,
+		OnSaleAt: e.OnSaleAt, OffSaleAt: e.OffSaleAt}
+}
+
+// withTimes returns the input with the times replaced.
+func (in EventInput) withTimes(t EventTimes) EventInput {
+	in.StartsAt, in.EndsAt, in.DoorsOpenAt = t.StartsAt, t.EndsAt, t.DoorsOpenAt
+	in.HallReservedFrom, in.HallReservedUntil = t.HallReservedFrom, t.HallReservedUntil
+	in.OnSaleAt, in.OffSaleAt = t.OnSaleAt, t.OffSaleAt
+	return in
+}
+
+// times returns the input's times.
+func (in EventInput) times() EventTimes {
+	return EventTimes{StartsAt: in.StartsAt, EndsAt: in.EndsAt, DoorsOpenAt: in.DoorsOpenAt,
+		HallReservedFrom: in.HallReservedFrom, HallReservedUntil: in.HallReservedUntil,
+		OnSaleAt: in.OnSaleAt, OffSaleAt: in.OffSaleAt}
+}
+
+// sameTime reports whether two optional times are the same instant (nil is no time).
+func sameTime(x, y *time.Time) bool {
+	return x == nil && y == nil || x != nil && y != nil && x.Equal(*y)
+}
+
+// sameTimes reports whether two sets of times are the same instants.
+func sameTimes(a, b EventTimes) bool {
+	return a.StartsAt.Equal(b.StartsAt) && a.EndsAt.Equal(b.EndsAt) && sameTime(a.DoorsOpenAt, b.DoorsOpenAt) &&
+		sameTime(a.HallReservedFrom, b.HallReservedFrom) && sameTime(a.HallReservedUntil, b.HallReservedUntil) &&
+		sameTime(a.OnSaleAt, b.OnSaleAt) && sameTime(a.OffSaleAt, b.OffSaleAt)
+}
+
+// Reschedule changes the times of an announced event and returns it as stored: still announced,
+// with rescheduled_at set, its tickets valid for the new date. change gets the current times while
+// the event is locked, like Update. The new times are checked as a draft's are (cleaned, each
+// problem a *ValidationError field), and the new start must be in the future. Times that don't
+// change anything store nothing and return the event as it is.
+//
+// Sales that have opened (on_sale_at passed, or none, meaning at the announcement) can't be moved:
+// customers can already buy, so on_sale_at can't change then (a *ValidationError on it).
+// off_sale_at can always change, so sales can close in line with the new date.
+//
+// It fails, storing nothing, with ErrEventNotFound, ErrVersionMismatch, a *TransitionError if it
+// isn't announced, ErrEventStarted, an error from change, a *ValidationError, or ErrHallSlotTaken
+// if another event of the hall holds the new time. Only the event is locked: the update itself is
+// checked against the hall's other events, as for Submit.
+func (s *EventService) Reschedule(ctx context.Context, id uuid.UUID, version int, change func(t *EventTimes) error) (Event, error) {
+	var rescheduled Event
+	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		row, err := lockForStep(ctx, q, id, toVersion(version), EventReschedule)
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		if !row.StartsAt.After(now) {
+			return ErrEventStarted
+		}
+
+		current := toEvent(row)
+		times := current.times()
+		if err := change(&times); err != nil {
+			return err
+		}
+		in, err := current.input().withTimes(times).clean(now, true)
+		if err != nil {
+			return err
+		}
+		salesOpened := current.OnSaleAt == nil || !current.OnSaleAt.After(now)
+		if salesOpened && !sameTime(in.OnSaleAt, current.OnSaleAt) {
+			return fieldError("on_sale_at", "sales have opened: it can't change")
+		}
+		if sameTimes(in.times(), current.times()) {
+			rescheduled = current // nothing to change
+			return nil
+		}
+
+		stored, err := q.RescheduleEvent(ctx, eventdb.RescheduleEventParams{
+			ID: id, Version: row.Version, StartsAt: in.StartsAt, EndsAt: in.EndsAt, DoorsOpenAt: in.DoorsOpenAt,
+			HallReservedFrom: in.HallReservedFrom, HallReservedUntil: in.HallReservedUntil,
+			OnSaleAt: in.OnSaleAt, OffSaleAt: in.OffSaleAt,
+		})
+		if postgres.IsExclusionViolation(err, "events_no_overlap_in_hall") {
+			return ErrHallSlotTaken
+		}
+		if err != nil {
+			return fmt.Errorf("reschedule event %s: %w", id, err)
+		}
+		rescheduled = toEvent(stored)
+		return nil
+	})
+	if err != nil {
+		return Event{}, err
+	}
+	return rescheduled, nil
 }
 
 // lockForStep locks the event (FOR UPDATE) in the transaction of q and checks the step is allowed

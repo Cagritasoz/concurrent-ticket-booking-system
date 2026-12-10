@@ -79,7 +79,7 @@ func TestEventSteps_Refusals(t *testing.T) {
 		t.Fatalf("move to the past: %v", err)
 	}
 	checkProblem(t, eventStep(t, router, draft, "submit", `"1"`), http.StatusConflict,
-		problemJSON(409, "event has started: a date that has passed can't be submitted, confirmed or announced", path(draft, "submit")))
+		problemJSON(409, "event has started: a date that has passed can't be submitted, confirmed, announced or rescheduled", path(draft, "submit")))
 }
 
 func TestConfirmAndDeclineEvent(t *testing.T) {
@@ -168,4 +168,40 @@ func TestAnnounceEvent(t *testing.T) {
 	}
 	checkProblem(t, eventStep(t, router, id, "announce", `"4"`), http.StatusConflict,
 		problemJSON(409, "can't announce an event with status announced", path))
+}
+
+func TestRescheduleEvent(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	layout := newActiveLayout(t, router, pool)
+	id := postEvent(t, router, eventJSON(layout.ID, "Duman", 14))
+	if _, err := pool.Exec(t.Context(), `UPDATE events SET status = 'announced', submitted_at = now(),
+		confirmed_at = now(), announced_at = now(), version = 2 WHERE id = $1`, id); err != nil {
+		t.Fatalf("announce: %v", err)
+	}
+	path := eventPath(id) + "/reschedule"
+	reschedule := func(ifMatch, body string) *httptest.ResponseRecorder {
+		return sendIfMatch(t, router, http.MethodPost, path, ifMatch, "application/merge-patch+json", body)
+	}
+
+	rec := reschedule(`"2"`, `{"starts_at": "2027-03-21T20:00:00+03:00", "ends_at": "2027-03-21T23:00:00+03:00"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reschedule: got %d\n%s", rec.Code, rec.Body)
+	}
+	checkETag(t, rec, `"3"`)
+	got := decodeMap(t, rec)
+	if got["status"] != "announced" || got["starts_at"] != "2027-03-21T17:00:00Z" || got["rescheduled_at"] == nil {
+		t.Errorf("reschedule: got %v; want announced, starting 2027-03-21T17:00:00Z, with rescheduled_at", got)
+	}
+
+	checkProblem(t, reschedule(`"3"`, `{"name": "Duman (new date)"}`), http.StatusBadRequest,
+		problemJSON(400, `unknown field "name"`, path))
+	checkProblem(t, reschedule(`"3"`, `{"starts_at": "next Friday"}`), http.StatusBadRequest,
+		fieldProblems(path, "starts_at", "must be a time like 2027-03-14T20:00:00+03:00 (RFC 3339, with its offset)"))
+	checkProblem(t, reschedule(`"3"`, `{"on_sale_at": "2027-03-01T10:00:00+03:00"}`), http.StatusBadRequest,
+		fieldProblems(path, "on_sale_at", "sales have opened: it can't change"))
+	checkProblem(t, reschedule(`"2"`, `{}`), http.StatusPreconditionFailed, problemJSON(412, versionMismatchDetail, path))
+
+	draft := postEvent(t, router, eventJSON(layout.ID, "Draft", 15))
+	checkProblem(t, sendIfMatch(t, router, http.MethodPost, eventPath(draft)+"/reschedule", `"1"`, "application/json", `{}`),
+		http.StatusConflict, problemJSON(409, "can't reschedule an event with status draft", eventPath(draft)+"/reschedule"))
 }

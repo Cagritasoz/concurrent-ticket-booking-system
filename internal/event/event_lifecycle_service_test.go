@@ -363,3 +363,56 @@ func TestEventService_ConfirmAndWithdrawAtOnceHaveOneWinner(t *testing.T) {
 		t.Errorf("version: got %d, want 3 (one step stored)", got.Version)
 	}
 }
+
+// A venue's place can't change once a confirmed event is in it. A move of the venue checks that
+// with the venue locked, so a confirm in the middle of the move must wait for it: the move then
+// commits (no event was confirmed yet), the confirm follows, and the next move is refused.
+func TestEventServiceConfirm_WaitsForAVenueMoveInProgress(t *testing.T) {
+	tree := newEventTree(t)
+	e := eventWith(t, tree, event.EventSubmitted, false, 14)
+	venue := currentVenue(t, tree)
+	ctx := t.Context()
+
+	locked, gate := make(chan struct{}), make(chan struct{})
+	// Opened once: by the test, or by the cleanup if the test stops early, so the paused move
+	// never keeps its connection from the pool's cleanup.
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	moved := make(chan error, 1)
+	go func() {
+		_, err := tree.venues.Update(ctx, venue.ID, venue.Version, func(in *event.VenueInput) error {
+			close(locked) // the venue is locked FOR UPDATE now, and stays so until the commit
+			<-gate
+			in.Address.City = "Ankara"
+			return nil
+		})
+		moved <- err
+	}()
+	<-locked
+
+	confirmed := make(chan error, 1)
+	go func() {
+		_, err := tree.events.Confirm(ctx, e.ID, 2)
+		confirmed <- err
+	}()
+	waitForALockWait(t, tree.pool) // the confirm waits for the venue
+	release()
+
+	if err := <-moved; err != nil {
+		t.Fatalf("move the venue while the confirm waits: %v", err)
+	}
+	if err := <-confirmed; err != nil {
+		t.Fatalf("Confirm after the move: %v", err)
+	}
+	venue = currentVenue(t, tree)
+	if venue.Address.City != "Ankara" {
+		t.Errorf("the venue's city: got %q, want Ankara", venue.Address.City)
+	}
+	_, err := tree.venues.Update(ctx, venue.ID, venue.Version, func(in *event.VenueInput) error {
+		in.Address.City = "İzmir"
+		return nil
+	})
+	if !errors.Is(err, event.ErrVenuePlaceLocked) {
+		t.Errorf("move the venue of a confirmed event: got %v, want ErrVenuePlaceLocked", err)
+	}
+}

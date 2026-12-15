@@ -108,14 +108,30 @@ const maxDeclineReasonLength = 2000
 // ErrEventNotFound, ErrVersionMismatch, a *TransitionError if it isn't submitted, or
 // ErrEventStarted: a date that has passed can't be agreed to.
 //
-// It locks only the event: the layout can't be deactivated or archived while the event holds it
-// (submitted counts, see LayoutService.Deactivate and Archive), and the slot was taken by the
-// submit.
+// It locks the venue FOR SHARE and then the event: a confirmed event fixes the venue's place,
+// so a move of the venue must wait for the confirm, or the confirm for the move (see
+// VenueService.Update). Nothing else above the event: the layout can't be deactivated or archived
+// while the event holds it (submitted counts, see LayoutService.Deactivate and Archive), and the
+// slot was taken by the submit.
 func (s *EventService) Confirm(ctx context.Context, id uuid.UUID, version int) (Event, error) {
 	var confirmed Event
 	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		row, err := lockForStep(ctx, q, id, toVersion(version), EventConfirm)
+		row, err := q.GetEvent(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrEventNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("get event %s: %w", id, err)
+		}
+		// A confirmed event fixes its venue's place (address, location, time zone), which
+		// VenueService.Update checks with the venue locked FOR UPDATE. Holding the venue FOR SHARE
+		// until the commit means a move and a confirm can't pass each other: whichever comes
+		// second waits, and a move then sees the confirmed event.
+		if err := lockVenueOf(ctx, q, row.HallID); err != nil {
+			return err
+		}
+		row, err = lockForStep(ctx, q, id, toVersion(version), EventConfirm)
 		if err != nil {
 			return err
 		}
@@ -437,6 +453,20 @@ func (s *EventService) Reschedule(ctx context.Context, id uuid.UUID, version int
 		return Event{}, err
 	}
 	return rescheduled, nil
+}
+
+// lockVenueOf locks the venue of the hall FOR SHARE, until the transaction ends. Unlike lockHall
+// it checks nothing: the caller only needs the venue's place to stay as it is. A hall with events
+// can't be deleted (their foreign key), so both rows exist for an event's hall.
+func lockVenueOf(ctx context.Context, q *eventdb.Queries, hallID uuid.UUID) error {
+	hall, err := q.GetHall(ctx, hallID)
+	if err != nil {
+		return fmt.Errorf("get hall %s: %w", hallID, err)
+	}
+	if _, err := q.GetVenueForShare(ctx, hall.VenueID); err != nil {
+		return fmt.Errorf("lock venue %s: %w", hall.VenueID, err)
+	}
+	return nil
 }
 
 // lockForStep locks the event (FOR UPDATE) in the transaction of q and checks the step is allowed

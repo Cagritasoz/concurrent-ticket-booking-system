@@ -551,8 +551,11 @@ draft <--withdraw-- submitted, confirmed
   `submitted_at` and `confirmed_at` are cleared, and it frees the slot (and its layout, once no
 - **Confirm** is the venue agreeing to a submitted event: it gets its `confirmed_at`, keeps the
   slot, and its layout is frozen from then on (it can't be deactivated; a copy changes it, step
-  11). A start that has passed is the same 409 as for submit. Only the event is locked: a
-  submitted event already keeps its layout from being deactivated or archived.
+  11). A start that has passed is the same 409 as for submit. It locks the venue (`FOR SHARE`)
+  and then the event: a confirmed event fixes the venue's address, location and time zone, so a
+  confirm and a change of those wait for each other instead of both going through. Nothing else
+  above the event is locked: a submitted event already keeps its layout from being deactivated or
+  archived.
 - **Decline** is the venue saying no to a submitted event, with a body `{"reason": "The hall is
   booked for maintenance"}` (required, trimmed, at most 2000 characters; 400 otherwise): the
   event goes back to draft with the reason in `decline_reason`, for the organizer, and frees the
@@ -813,7 +816,7 @@ oversell each other. `POST /series/{id}/passes` creates a draft:
   while the pass has no price options and covers no events (409, see "What passes block").
 - **`per_customer_limit`** (optional, at least 1) and **`on_sale_at`** (optional, RFC 3339, stored
   in UTC to the microsecond) are kept for booking (M3).
-- **`status`** is `draft` until the lifecycle (M1 step 10) announces or cancels a pass; the
+- **`status`** is `draft` until the pass lifecycle (M1 step 11) announces or cancels it; the
   response also has `announced_at` and `cancelled_at`, `null` until then. Only a draft is changed
   (409 otherwise) or deleted (409: "cancel it instead"); the version is checked first, as for
   events.
@@ -841,7 +844,7 @@ Saturday's "Adult" are two rows). `POST /passes/{id}/prices` adds one:
   once: `{"prices": [...]}`. An option is changed and deleted at `/pass-prices/{id}`.
 - **Options change while the pass is a draft** (409 once it is announced or cancelled). Each change
   locks the pass first and then the option, like a tier price with its event, so the pass can't be
-  announced before the change commits; announcing will need at least one option (M1 step 10).
+  announced before the change commits; announcing will need at least one option (M1 step 11).
 
 **The events a pass covers** (M1 step 9b) say, for each event, the tier its ticket comes from. A
 3-day pass covers Friday, Saturday and Sunday, each with that day's "3-day pass" tier. The pass has
@@ -897,8 +900,9 @@ yet (the hall reservation's end when there is one, else the show's); drafts neve
 | Changing a venue's address, location or time zone | a confirmed event is in it (confirmed, announced or cancelled, past ones too); its name and description still change | "venue's address, location and time zone can't change: confirmed events are in it (a venue that moves is a new venue)" |
 
 Each check runs with the row being changed locked (`FOR UPDATE`; archiving a venue now locks it
-too), and the lifecycle's steps (M1 step 10) will lock the event's tree with shared locks, so a
-check and a submit or confirm can't pass each other.
+too), and the lifecycle's steps lock what their rules depend on with shared locks (submit and
+announce the venue, hall and layout; confirm the venue), so a check and a step can't pass each
+other.
 
 Errors from the admin API are **RFC 9457 Problem Details** with `Content-Type:
 application/problem+json`:

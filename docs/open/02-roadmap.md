@@ -41,7 +41,8 @@
   table, submit and withdraw, confirm and decline, announce with its checks, reschedule, and an
   event's tickets (`GET /events/{id}/tickets`, in keyset pages).
 - **Next:** step 11, the cancel and edit rules of an announced event (cancel, admin holds and
-  kills, frozen layouts and their copies); then step 12 closes M1.
+  kills, frozen layouts and their copies) and a pass's lifecycle (announce and cancel); then step
+  12 closes M1.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -158,7 +159,7 @@ standing section.
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Done |
 | 9b | **Passes end to end** (tables from 6a; decided 2026-12-06): a series' passes (name, description, kind, a seated pass's `seat_selection`), their own prices (`pass_prices`, public or admin like ticket types) and the events they cover, each with the tier its ticket comes from (`pass_events`); tiers can then be sold through passes (`sold_via` `pass_only` or `shared`, `single` until now). Before the event lifecycle, whose announce check needs every `pass_only` tier used by a pass | Child entities + composite foreign keys | Done |
 | 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Done |
-| 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a) | Domain rules + pessimistic locking | Not started |
+| 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a); **a pass's lifecycle**: announce (with at least one price option) and cancel, moved here from step 10 (decided 2026-12-15) | Domain rules + pessimistic locking | Not started |
 | 12 | Close M1: API reference in `docs/open`, an end-to-end test (venue → hall → layout → seats → event → tiers → submit → confirm → announce → tickets exist), CI green | springdoc / REST docs + `@SpringBootTest` | Not started |
 
 ### What M1 has delivered so far
@@ -562,11 +563,13 @@ standing section.
   refusal storing nothing, two submits for one evening (the second waits and is refused), a submit
   waiting for a deactivation of its layout, the endpoints.
   Confirm and decline (`POST /events/{id}/confirm`, `POST /events/{id}/decline` with
-  `{"reason": "…"}`): the venue's answer to a submitted event, locking only the event; confirm
-  refuses a start that has passed and freezes the layout; decline needs a reason (1 to 2000
+  `{"reason": "…"}`): the venue's answer to a submitted event; confirm locks the venue `FOR SHARE`
+  and then the event (a confirmed event fixes the venue's place), refuses a start that has passed
+  and freezes the layout; decline needs a reason (1 to 2000
   characters), goes back to draft with it and frees the slot. Tests: each step and refusal, the
   reason's limits, the slot held after confirm and freed after decline, a confirm and a withdraw
-  at the same moment (one winner), the endpoints, each checked by a mutation.
+  at the same moment (one winner), a confirm waiting for a move of its venue (fixed 2026-12-15:
+  confirm first locked only the event, so both could go through), the endpoints, each checked by a mutation.
   Announce (`POST /events/{id}/announce`): locks the layout's tree and the event like submit,
   refuses a start that has passed, and lists every reason the event isn't ready in one 409
   (`*AnnounceError`): no tickets at all, tiers without tickets, `single` or `shared` tiers without a
@@ -611,7 +614,7 @@ Paths are under `/api/v1/admin`. They are a plan and can change when each step i
 | 9 | `PUT /tiers/{id}/places/{section_id}`, `GET /tiers/{id}/places` | Set and list a standing tier's places in standing sections, within their capacity |
 | 9b | `POST /series/{id}/passes`, `GET /series/{id}/passes`, `GET /passes/{id}`, `PATCH /passes/{id}`, `DELETE /passes/{id}`, and the pass's prices and covered events | Manage a series' passes, their prices, and the events and tiers they cover |
 | 10 | `POST /events/{id}/submit`, `POST /events/{id}/confirm`, `POST /events/{id}/decline`, `POST /events/{id}/withdraw`, `POST /events/{id}/announce`, `POST /events/{id}/reschedule`, `GET /events/{id}/tickets` | Take an event through its lifecycle and list its tickets |
-| 11 | `POST /events/{id}/cancel`, `POST /layouts/{id}/copy` | Cancel an event; copy a frozen layout to change it |
+| 11 | `POST /events/{id}/cancel`, `POST /layouts/{id}/copy`, `POST /passes/{id}/announce`, `POST /passes/{id}/cancel` | Cancel an event; copy a frozen layout to change it; announce and cancel a pass |
 
 ### What M1 leaves out
 

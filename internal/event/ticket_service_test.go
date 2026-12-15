@@ -476,10 +476,13 @@ func TestTicketService_DatabaseFailureIsNoneOfTheModulesErrors(t *testing.T) {
 	places := 10
 	_, setErr := tt.tickets.SetPlaces(t.Context(), tt.pit.ID, tt.floor.ID, &places)
 	_, listErr := tt.tickets.ListPlaces(t.Context(), tt.pit.ID)
-	for name, err := range map[string]error{"add": addErr, "remove": removeErr, "set places": setErr, "list places": listErr} {
+	_, ticketsErr := tt.tickets.ListTickets(t.Context(), tt.event.ID, event.TicketFilter{}, nil, 10)
+	for name, err := range map[string]error{"add": addErr, "remove": removeErr, "set places": setErr, "list places": listErr,
+		"list tickets": ticketsErr} {
 		var invalid *event.ValidationError
 		if err == nil || errors.As(err, &invalid) || errors.Is(err, event.ErrTierNotFound) ||
-			errors.Is(err, event.ErrTicketSetupLocked) || strings.Contains(err.Error(), "other tiers") {
+			errors.Is(err, event.ErrTicketSetupLocked) || errors.Is(err, event.ErrEventNotFound) ||
+			strings.Contains(err.Error(), "other tiers") {
 			t.Errorf("%s: got %v, want a database error", name, err)
 		}
 	}

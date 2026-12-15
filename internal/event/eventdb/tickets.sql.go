@@ -249,6 +249,111 @@ func (q *Queries) EventHasTickets(ctx context.Context, eventID uuid.UUID) (bool,
 	return exists, err
 }
 
+const listEventTickets = `-- name: ListEventTickets :many
+
+SELECT t.id, t.kind, t.status, t.tier_id, tt.name AS tier_name,
+       t.section_id, sec.name AS section_name, sec.position AS section_position,
+       t.seat_id, s.row_label, s.seat_label,
+       COALESCE(s.row_position, 0)::integer AS row_position,
+       COALESCE(s.seat_position, 0)::integer AS seat_position
+FROM tickets t
+JOIN ticket_tiers tt ON tt.id = t.tier_id
+JOIN sections sec ON sec.id = t.section_id
+LEFT JOIN seats s ON s.id = t.seat_id
+WHERE t.tier_id IN (SELECT et.id FROM ticket_tiers et WHERE et.event_id = $1)
+  AND ($2::uuid IS NULL OR t.tier_id = $2::uuid)
+  AND ($3::uuid IS NULL OR t.section_id = $3::uuid)
+  AND (sec.position, sec.name, COALESCE(s.row_position, 0), COALESCE(s.seat_position, 0), t.id)
+    > ($4::integer, $5::text,
+       $6::integer, $7::integer,
+       $8::uuid)
+ORDER BY sec.position, sec.name, COALESCE(s.row_position, 0), COALESCE(s.seat_position, 0), t.id
+LIMIT $9::integer
+`
+
+type ListEventTicketsParams struct {
+	EventID              uuid.UUID
+	TierID               *uuid.UUID
+	SectionID            *uuid.UUID
+	AfterSectionPosition int32
+	AfterSectionName     string
+	AfterRowPosition     int32
+	AfterSeatPosition    int32
+	AfterID              uuid.UUID
+	PageSize             int32
+}
+
+type ListEventTicketsRow struct {
+	ID              uuid.UUID
+	Kind            string
+	Status          string
+	TierID          uuid.UUID
+	TierName        string
+	SectionID       uuid.UUID
+	SectionName     string
+	SectionPosition int32
+	SeatID          *uuid.UUID
+	RowLabel        *string
+	SeatLabel       *string
+	RowPosition     int32
+	SeatPosition    int32
+}
+
+// The event's tickets, for admins to see what it offers (M1 step 10).
+// ListEventTickets returns one page of the event's tickets in the layout's order: by section
+// (position, then name), then row and seat position, with id deciding between the places of a
+// standing section, which have no seat (their positions count as 0). Each comes with its tier,
+// section and seat, and the sort values a cursor needs. tier_id and section_id, when not null,
+// keep only that tier's or section's tickets. It is keyset pagination, like ListEvents: pass the
+// sort values of the last ticket of the previous page, or zeros, ” and the zero UUID for the
+// first page (section positions start at 1). No index of tickets starts with event_id, so they
+// are found through the event's tiers (tickets_tier_id_status_idx), as DeleteEventTickets does.
+// The sort spans tickets, sections and seats, so Postgres sorts the event's tickets for each page:
+// fine for one event, even a stadium's.
+func (q *Queries) ListEventTickets(ctx context.Context, arg ListEventTicketsParams) ([]ListEventTicketsRow, error) {
+	rows, err := q.db.Query(ctx, listEventTickets,
+		arg.EventID,
+		arg.TierID,
+		arg.SectionID,
+		arg.AfterSectionPosition,
+		arg.AfterSectionName,
+		arg.AfterRowPosition,
+		arg.AfterSeatPosition,
+		arg.AfterID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEventTicketsRow{}
+	for rows.Next() {
+		var i ListEventTicketsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Status,
+			&i.TierID,
+			&i.TierName,
+			&i.SectionID,
+			&i.SectionName,
+			&i.SectionPosition,
+			&i.SeatID,
+			&i.RowLabel,
+			&i.SeatLabel,
+			&i.RowPosition,
+			&i.SeatPosition,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listInvalidSeatedSections = `-- name: ListInvalidSeatedSections :many
 
 SELECT requested.id::uuid AS id

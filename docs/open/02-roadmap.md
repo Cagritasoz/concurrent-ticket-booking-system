@@ -37,11 +37,11 @@
   Step 9b (part 5): passes end to end, in five stops: tiers' `sold_via`, passes, pass prices,
   the events a pass covers, and what passes block elsewhere (an event's deletion, series,
   currency and, for a `same_seat` pass, layout; a tier's deletion; a pass's currency).
-- **In progress:** part 6 of M1, step 10 (the event lifecycle), in six stops: the status table,
-  submit and withdraw, confirm and decline, announce with its checks, reschedule, and an event's
-  tickets.
-- **Next:** an event's tickets, `GET /events/{id}/tickets` (stop 6); the status table, submit,
-  withdraw, confirm, decline, announce and reschedule are done.
+- **In progress:** part 6 of M1. Step 10 (the event lifecycle) is done, in six stops: the status
+  table, submit and withdraw, confirm and decline, announce with its checks, reschedule, and an
+  event's tickets (`GET /events/{id}/tickets`, in keyset pages).
+- **Next:** step 11, the cancel and edit rules of an announced event (cancel, admin holds and
+  kills, frozen layouts and their copies); then step 12 closes M1.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -157,7 +157,7 @@ standing section.
 | 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, list, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Done |
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Done |
 | 9b | **Passes end to end** (tables from 6a; decided 2026-12-06): a series' passes (name, description, kind, a seated pass's `seat_selection`), their own prices (`pass_prices`, public or admin like ticket types) and the events they cover, each with the tier its ticket comes from (`pass_events`); tiers can then be sold through passes (`sold_via` `pass_only` or `shared`, `single` until now). Before the event lifecycle, whose announce check needs every `pass_only` tier used by a pass | Child entities + composite foreign keys | Done |
-| 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | In progress |
+| 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Done |
 | 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a) | Domain rules + pessimistic locking | Not started |
 | 12 | Close M1: API reference in `docs/open`, an end-to-end test (venue → hall → layout → seats → event → tiers → submit → confirm → announce → tickets exist), CI green | springdoc / REST docs + `@SpringBootTest` | Not started |
 
@@ -550,7 +550,7 @@ standing section.
   what stays allowed (a `per_event` pass's events move, other events and empty passes change), the
   way out once the pass lets go, a pass gaining the event while a currency change or a move waits
   for the event's lock, the endpoints, each checked by a mutation.
-- **Step 10 (in progress):** `event_lifecycle.go`: the status table, the event's state machine in
+- **Step 10 (done):** `event_lifecycle.go`: the status table, the event's state machine in
   plain Go (each step, the statuses it starts from, the one it leads to; `nextStatus` returns the
   new status or a `*TransitionError`, a 409 naming the step and the status), tested pair by pair
   without a database. Submit and withdraw (`POST /events/{id}/submit`, `POST
@@ -583,6 +583,13 @@ standing section.
   is checked by the update; same times store nothing. Tests: a move (old evening freed, new one
   held), same times, each refusal storing nothing, the sales rule, two moves to one evening (the
   second waits and is refused), the endpoint, each checked by a mutation.
+  An event's tickets (`GET /events/{id}/tickets?tier_id=&section_id=&limit=&cursor=`):
+  `ListEventTickets` and `TicketService.ListTickets`, each ticket with its tier, section, seat and
+  status, in the layout's order (section position and name, row and seat position, then id), in
+  keyset pages of 1 to 500 (default 100); `tier_id` and `section_id` narrow it; bad parameters are
+  one 400 naming each (`readPageParams`). Tests: the order (positions, not labels), page sizes,
+  each field, the filters (another event's tickets never show), a ticket removed between pages,
+  the refusals, the endpoint, each checked by a mutation.
 
 ### Planned M1 endpoints
 

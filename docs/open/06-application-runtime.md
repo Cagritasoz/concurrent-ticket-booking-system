@@ -184,6 +184,7 @@ Unknown routes get Gin's default `404 page not found`.
 | POST | `/api/v1/admin/tiers/{id}/seats/remove` | `200` with `{"removed": n}`, or `400` / `404` / `409` / `413` / `415` | **Take seats out of a seated tier**: deletes their tickets of this tier, until its event is announced. |
 | PUT | `/api/v1/admin/tiers/{id}/places/{section_id}` | `200` with `{"section_id", "places", "created", "deleted"}`, or `400` / `404` / `409` / `413` / `415` | **Set a standing tier's places** in a standing section: creates or deletes the difference, until its event is announced. No `If-Match`. |
 | GET | `/api/v1/admin/tiers/{id}/places` | `200` with `{"places": [...]}`, or `404` / `409` | **List a standing tier's places**, by section in the layout's order, each with the section's capacity. |
+| GET | `/api/v1/admin/events/{id}/tickets?tier_id=&section_id=&limit=100&cursor=...` | `200` with one page of tickets, or `400` (bad `limit`, `cursor`, `tier_id` or `section_id`) / `404` | **List an event's tickets** in the layout's order, page by page, of one tier or section if asked. |
 | POST | `/api/v1/admin/series/{id}/passes` | `201` with the pass (a `draft`), its `ETag` and a `Location` header (`/api/v1/admin/passes/{pass id}`), or `400` / `404` / `409` / `413` / `415` | **Create a pass** of a series. |
 | GET | `/api/v1/admin/series/{id}/passes` | `200` with `{"passes": [...]}`, or `404` (no such series) | **List a series' passes**, of every status, by name, all at once. |
 | GET | `/api/v1/admin/passes/{id}` | `200` with the pass and its `ETag`, or `404` | **Read a pass**, of any status. |
@@ -765,6 +766,33 @@ are only created with it locked. Deactivating a layout stays allowed while a dra
 in it, so a private draft can't block the venue; a section's capacity lowered below a draft's
 places is found when the event is announced (see "The event lifecycle").
 
+**Listing an event's tickets** is `GET /events/{id}/tickets`, for any status: what the event
+offers, one ticket per seat or standing place, in the layout's order (sections by position and
+name, then rows and seats by position, not by label; a standing section's places by id):
+
+```json
+{"tickets": [{"id": "…", "kind": "seated", "status": "available", "tier_id": "…", "tier_name": "Stalls",
+  "section_id": "…", "section_name": "Block 101", "seat_id": "…", "row_label": "A", "seat_label": "1"},
+  {"id": "…", "kind": "standing", "status": "available", "tier_id": "…", "tier_name": "Pit",
+  "section_id": "…", "section_name": "Floor", "seat_id": null, "row_label": null, "seat_label": null}],
+ "next_cursor": "…"}
+```
+
+| Query parameter | Meaning |
+|---|---|
+| `tier_id` | only this tier's tickets; a tier of another event finds none |
+| `section_id` | only this section's tickets; with `tier_id`, both must match |
+| `limit` | tickets per page, 1 to 500; default 100 (a ticket is a small row, and a stadium has tens of thousands) |
+| `cursor` | the `next_cursor` of the previous page, sent with the same filters; without it, the first page |
+
+The pages work like the venues' (keyset, an opaque cursor, no total count, `null` on the last
+page). `status` is `available`, `held` (an admin hold) or `killed` (off sale for good); whether a
+ticket is sold comes with bookings in M3. A ticket has no price of its own: the price depends on
+the ticket type the customer picks, so it is in `GET /events/{id}/prices`. Parameters that
+can't be read (a `limit` that isn't a number, a `cursor` that isn't a `next_cursor`, an id that
+isn't a UUID) are one `400` naming each; a `limit` outside 1 to 500 is a `400` too, and an
+unknown event a `404`. It reads without locks, so a page shows what was true when it was read.
+
 **Passes** (M1 step 9b) are products of a series that grant one ticket in each of several of its
 events: a festival's 3-day pass, a season ticket. A pass has no inventory of its own: each of its
 tickets will come from a tier of a covered event (still to come in step 9b), so passes and single tickets can't
@@ -882,7 +910,7 @@ application/problem+json`:
 | Status | When | `detail` |
 |---|---|---|
 | `400` | invalid fields | "the request has invalid fields; see errors", plus an `errors` list with every problem at once: `[{"field":"address.city","message":"is required"}, ...]`. `field` is the path in the JSON, with array indexes in brackets (`rows[1].seats[0].type`), as in the decoding errors below. |
-| `400` | a list query with a `status` other than `active` or `archived`, a `limit` that isn't a whole number from 1 to 100, or a `cursor` that isn't a `next_cursor` | "the request has invalid fields; see errors", with `field` `status`, `limit` or `cursor` |
+| `400` | a list query with a `status` other than `active` or `archived`, a `limit` that isn't a whole number from 1 to 100 (1 to 500 for an event's tickets), a `cursor` that isn't a `next_cursor`, or a `tier_id` or `section_id` that isn't a UUID | "the request has invalid fields; see errors", with `field` `status`, `limit`, `cursor`, `tier_id` or `section_id` |
 | `400` | a body that can't be read: empty, not valid JSON, a value of the wrong type, an unknown field, more than one object | what is wrong, e.g. `unknown field "nmae"` or `location.latitude must be a number` |
 | `400` | an `If-Match` that isn't one ETag as the API sends it | "the If-Match header must be one ETag exactly as this API sent it, e.g. \"3\"" |
 | `400` | putting more than 50,000 seats in a tier, or taking them out, in one request | "the request names N seats: at most 50000 in one request" |
@@ -893,7 +921,7 @@ application/problem+json`:
 | `404` | no section has the id, or the id isn't a UUID (also for `/sections/{id}/seats`, and for `/tiers/{id}/places/{section_id}`, where a section of another layout is unknown too) | "section not found" |
 | `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
 | `404` | deleting a row the section has no seat in | "row not found in this section" |
-| `404` | no event has the id, or the id isn't a UUID (also for `/events/{id}/tiers`, `/events/{id}/ticket-types` and `/events/{id}/prices`) | "event not found" |
+| `404` | no event has the id, or the id isn't a UUID (also for `/events/{id}/tiers`, `/events/{id}/ticket-types`, `/events/{id}/prices` and `/events/{id}/tickets`) | "event not found" |
 | `404` | no series has the id, or the id isn't a UUID (also for `/series/{id}/events` and `/series/{id}/passes`) | "series not found" |
 | `404` | no tier has the id, or the id isn't a UUID (also for `POST /tiers/{id}/prices`) | "tier not found" |
 | `404` | no ticket type has the id, or the id isn't a UUID | "ticket type not found" |

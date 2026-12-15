@@ -150,6 +150,7 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	admin.POST("/tiers/:id/seats/remove", ticketRoutes.removeSeats)
 	admin.PUT("/tiers/:id/places/:section_id", ticketRoutes.setPlaces)
 	admin.GET("/tiers/:id/places", ticketRoutes.listPlaces)
+	admin.GET("/events/:id/tickets", ticketRoutes.list)
 
 	passRoutes := passHandler{service: passes, logger: logger}
 	admin.POST("/series/:id/passes", passRoutes.create)

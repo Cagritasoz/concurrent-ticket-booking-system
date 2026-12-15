@@ -17,6 +17,17 @@ import (
 // C is the list's cursor type, and decode turns the text into one (a generic function, like
 // <C> in Java).
 func pageParams[C any](c *gin.Context, defaultLimit, maxLimit int, decode func(string) (C, error)) (*C, int, bool) {
+	after, limit, problems := readPageParams(c, defaultLimit, maxLimit, decode)
+	if len(problems) > 0 {
+		writeValidationProblem(c, problems)
+		return nil, 0, false
+	}
+	return after, limit, true
+}
+
+// readPageParams is pageParams without writing the response: it returns the problems instead, so
+// a list with more query parameters can report them all in one 400.
+func readPageParams[C any](c *gin.Context, defaultLimit, maxLimit int, decode func(string) (C, error)) (*C, int, []event.FieldError) {
 	limit := defaultLimit
 	var after *C
 	var problems []event.FieldError
@@ -35,9 +46,5 @@ func pageParams[C any](c *gin.Context, defaultLimit, maxLimit int, decode func(s
 			after = &cursor
 		}
 	}
-	if len(problems) > 0 {
-		writeValidationProblem(c, problems)
-		return nil, 0, false
-	}
-	return after, limit, true
+	return after, limit, problems
 }

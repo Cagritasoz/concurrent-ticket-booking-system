@@ -162,6 +162,11 @@ migration targets (up, down, up) against a throwaway Postgres service, and `make
 `make check` covers the lint and test parts locally. `examples/` is not part of CI. The golangci-lint and sqlc versions are pinned, so when upgrading one, change it in
 the workflow and in the prerequisites above together (and run `make generate` for sqlc).
 
+A new pull request on GitHub starts from `.github/pull_request_template.md`: what it does, why,
+the changes as short bullets, optional extended explanations, and checks to tick off before it
+merges (formatting, lint, `sqlc diff`, the `-race` tests, mutation-checked tests, races tested,
+docs updated, no edited migrations, no secrets, CI green).
+
 Try the endpoints while the app runs:
 
 ```bash

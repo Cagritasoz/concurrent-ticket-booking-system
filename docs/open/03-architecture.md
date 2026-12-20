@@ -65,6 +65,7 @@
 ├── Makefile                         # short commands: make test, make lint, make check, make generate, ...
 ├── .golangci.yml                    # golangci-lint configuration
 ├── .github/workflows/ci.yaml        # GitHub Actions: lint, sqlc diff, test, migrations, build
+├── .github/pull_request_template.md # what a pull request says, and the checks to tick off
 ├── .gitattributes                   # keeps Go files LF on Windows
 ├── .env.example                     # documented example configuration
 └── go.mod / go.sum
@@ -112,7 +113,8 @@ Folders marked *(planned)* don't exist yet; the milestone that adds them is in b
 ├── docker-compose.yaml
 ├── Makefile
 ├── .golangci.yml
-└── .github/workflows/ci.yaml
+├── .github/workflows/ci.yaml
+└── .github/pull_request_template.md
 ```
 
 ## Dependency rules

@@ -2,10 +2,11 @@
 
 ## Where we are
 
-- **Current milestone:** M1 Postgres + Event, merging into `main` in six parts (see below).
+- **Current milestone:** M1 Postgres + Event, merging into `main` in eleven parts (see below).
   Parts 1 (steps 1 to 6a, pull request #2), 2 (steps 6b to 7, pull request #3), 3 (step 8, pull
   request #4), 4 (step 9, pull request #5) and 5 (step 9b, pull request #6) are merged; part 6
-  (steps 10 to 12) is in progress on `milestone/postgres-event-lifecycle`.
+  (step 10 and cancelling an event, on `milestone/postgres-event-lifecycle`) is finished and
+  waits for its pull request. Parts 7 to 11 are smaller: one stop each (decided 2026-12-21).
 - **Finished:** M0 Foundation, merged into `main` with CI green (entry point, config, logging,
   HTTP server with health checks and request IDs, graceful shutdown, endpoint and shutdown tests,
   Makefile, lint config and CI workflow).
@@ -37,13 +38,14 @@
   Step 9b (part 5): passes end to end, in five stops: tiers' `sold_via`, passes, pass prices,
   the events a pass covers, and what passes block elsewhere (an event's deletion, series,
   currency and, for a `same_seat` pass, layout; a tier's deletion; a pass's currency).
-- **In progress:** part 6 of M1. Step 10 (the event lifecycle) is done, in six stops: the status
+- **Finished in part 6 of M1:** Step 10 (the event lifecycle) is done, in six stops: the status
   table, submit and withdraw, confirm and decline, announce with its checks, reschedule, and an
   event's tickets (`GET /events/{id}/tickets`, in keyset pages). Step 11 has started: cancelling
   an announced event (`POST /events/{id}/cancel`) is done.
-- **Next:** the rest of step 11, one stop at a time: the edit rules of an announced event (admin
-  holds and kills, unsold tickets moved between tiers, prices for new bookings), frozen layouts and
-  their copies, and a pass's lifecycle (announce and cancel); then step 12 closes M1.
+- **Next:** merge part 6, then the rest of step 11, one stop and one part at a time: admin holds
+  and kills, the edit rules of an announced event (unsold tickets moved between tiers, prices for
+  new bookings), frozen layouts and their copies, and a pass's lifecycle (announce and cancel);
+  then step 12 closes M1.
 - **Known gap (noted 2026-12-20, not fixed yet):** archiving a layout and restoring it brings it
   back as `draft`, even when events past draft use it, so its sections and seats can be changed
   again (a cancelled event makes this easy to reach). Chosen fix: restore a used layout as
@@ -52,7 +54,8 @@
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
-with its own pull request (decided 2026-11-23). Every part, and so every milestone, ends with
+with its own pull request (decided 2026-11-23). From part 7 of M1 on, a part is about one stop,
+so each pull request stays small (decided 2026-12-21). Every part, and so every milestone, ends with
 `go test -race` green (unit and integration tests) and CI passing, so `main` always works. A
 migration is frozen once it is on `main`: later changes to its table are new migrations.
 
@@ -65,7 +68,12 @@ M1's parts:
 | 3 | `milestone/postgres-event-catalog` | 8 | Draft events, what they block in the venue tree, and event series end to end |
 | 4 | `milestone/postgres-ticket-catalog` | 9 | Ticket tiers, ticket types, prices, ticket creation |
 | 5 | `milestone/postgres-pass-catalog` | 9b | Passes, their prices, and the events and tiers they cover |
-| 6 | `milestone/postgres-event-lifecycle` | 10 to 12 | The event lifecycle, the edit rules, holds and kills, closing M1 |
+| 6 | `milestone/postgres-event-lifecycle` | 10, first stop of 11 | The event lifecycle, an event's tickets in pages, the confirm fix, cancelling an announced event |
+| 7 | `milestone/postgres-holds-kills` | 11 | Admin holds and kills on an announced event's tickets |
+| 8 | `milestone/postgres-announced-edits` | 11 | Unsold tickets moved between tiers, prices for new bookings |
+| 9 | `milestone/postgres-layout-copies` | 11 | Frozen layouts and their copies, and restoring a used layout as `active` |
+| 10 | `milestone/postgres-pass-lifecycle` | 11 | A pass's lifecycle: announce and cancel |
+| 11 | `milestone/postgres-event-close` | 12 | Close M1: API reference, an end-to-end test, CI green |
 
 ## Milestones
 

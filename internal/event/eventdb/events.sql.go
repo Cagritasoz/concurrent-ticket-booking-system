@@ -62,6 +62,58 @@ func (q *Queries) AnnounceEvent(ctx context.Context, arg AnnounceEventParams) (E
 	return i, err
 }
 
+const cancelEvent = `-- name: CancelEvent :one
+UPDATE events SET
+    status = 'cancelled',
+    cancelled_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status = 'announced'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type CancelEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// CancelEvent calls off an announced event: it becomes cancelled with cancelled_at, for good,
+// and frees the hall's time slot (cancelled events are outside events_no_overlap_in_hall's
+// WHERE). Its tickets stay, as history; bookings are refunded in M7. pgx.ErrNoRows means it
+// isn't announced or has another version: run it after GetEventForUpdate, which tells them apart.
+func (q *Queries) CancelEvent(ctx context.Context, arg CancelEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, cancelEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const confirmEvent = `-- name: ConfirmEvent :one
 UPDATE events SET
     status = 'confirmed',

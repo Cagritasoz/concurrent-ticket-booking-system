@@ -299,6 +299,7 @@ func TestEvent_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		{"DELETE", sendIfMatch(t, router, http.MethodDelete, path, `"1"`, "", ""), path},
 		{"submit", sendIfMatch(t, router, http.MethodPost, path+"/submit", `"1"`, "", ""), path + "/submit"},
 		{"withdraw", sendIfMatch(t, router, http.MethodPost, path+"/withdraw", `"1"`, "", ""), path + "/withdraw"},
+		{"cancel", sendIfMatch(t, router, http.MethodPost, path+"/cancel", `"1"`, "", ""), path + "/cancel"},
 		{"confirm", sendIfMatch(t, router, http.MethodPost, path+"/confirm", `"1"`, "", ""), path + "/confirm"},
 		{"announce", sendIfMatch(t, router, http.MethodPost, path+"/announce", `"1"`, "", ""), path + "/announce"},
 		{"reschedule", sendIfMatch(t, router, http.MethodPost, path+"/reschedule", `"1"`, "application/json", `{}`),

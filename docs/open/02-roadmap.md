@@ -39,10 +39,11 @@
   currency and, for a `same_seat` pass, layout; a tier's deletion; a pass's currency).
 - **In progress:** part 6 of M1. Step 10 (the event lifecycle) is done, in six stops: the status
   table, submit and withdraw, confirm and decline, announce with its checks, reschedule, and an
-  event's tickets (`GET /events/{id}/tickets`, in keyset pages).
-- **Next:** step 11, the cancel and edit rules of an announced event (cancel, admin holds and
-  kills, frozen layouts and their copies) and a pass's lifecycle (announce and cancel); then step
-  12 closes M1.
+  event's tickets (`GET /events/{id}/tickets`, in keyset pages). Step 11 has started: cancelling
+  an announced event (`POST /events/{id}/cancel`) is done.
+- **Next:** the rest of step 11, one stop at a time: the edit rules of an announced event (admin
+  holds and kills, unsold tickets moved between tiers, prices for new bookings), frozen layouts and
+  their copies, and a pass's lifecycle (announce and cancel); then step 12 closes M1.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
@@ -159,7 +160,7 @@ standing section.
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Done |
 | 9b | **Passes end to end** (tables from 6a; decided 2026-12-06): a series' passes (name, description, kind, a seated pass's `seat_selection`), their own prices (`pass_prices`, public or admin like ticket types) and the events they cover, each with the tier its ticket comes from (`pass_events`); tiers can then be sold through passes (`sold_via` `pass_only` or `shared`, `single` until now). Before the event lifecycle, whose announce check needs every `pass_only` tier used by a pass | Child entities + composite foreign keys | Done |
 | 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Done |
-| 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a); **a pass's lifecycle**: announce (with at least one price option) and cancel, moved here from step 10 (decided 2026-12-15) | Domain rules + pessimistic locking | Not started |
+| 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a); **a pass's lifecycle**: announce (with at least one price option) and cancel, moved here from step 10 (decided 2026-12-15) | Domain rules + pessimistic locking | In progress |
 | 12 | Close M1: API reference in `docs/open`, an end-to-end test (venue → hall → layout → seats → event → tiers → submit → confirm → announce → tickets exist), CI green | springdoc / REST docs + `@SpringBootTest` | Not started |
 
 ### What M1 has delivered so far
@@ -593,6 +594,12 @@ standing section.
   one 400 naming each (`readPageParams`). Tests: the order (positions, not labels), page sizes,
   each field, the filters (another event's tickets never show), a ticket removed between pages,
   the refusals, the endpoint, each checked by a mutation.
+- **Step 11 (in progress):** cancel (`POST /events/{id}/cancel`, with `If-Match`): a
+  compare-and-set step from announced to cancelled, for good, with `cancelled_at`; frees the hall's
+  slot; allowed until the event ends (409 once it has, `ErrEventEnded`); locks only the event.
+  Tests: the cancel (slot freed, final afterwards), a show in progress, each refusal storing nothing
+  (every other status, an old version, an event that has ended), a cancel and a reschedule at once
+  (one winner), the endpoint, each checked by a mutation.
 
 ### Planned M1 endpoints
 

@@ -205,3 +205,39 @@ func TestRescheduleEvent(t *testing.T) {
 	checkProblem(t, sendIfMatch(t, router, http.MethodPost, eventPath(draft)+"/reschedule", `"1"`, "application/json", `{}`),
 		http.StatusConflict, problemJSON(409, "can't reschedule an event with status draft", eventPath(draft)+"/reschedule"))
 }
+
+func TestCancelEvent(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	layout := newActiveLayout(t, router, pool)
+	announce := func(id string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `UPDATE events SET status = 'announced', submitted_at = now(),
+			confirmed_at = now(), announced_at = now(), version = 2 WHERE id = $1`, id); err != nil {
+			t.Fatalf("announce: %v", err)
+		}
+	}
+	id := postEvent(t, router, eventJSON(layout.ID, "Duman", 14))
+	announce(id)
+	path := eventPath(id) + "/cancel"
+
+	rec := eventStep(t, router, id, "cancel", `"2"`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel: got %d\n%s", rec.Code, rec.Body)
+	}
+	checkETag(t, rec, `"3"`)
+	if got := decodeMap(t, rec); got["status"] != "cancelled" || got["cancelled_at"] == nil || got["announced_at"] == nil {
+		t.Errorf("cancel: got %v; want cancelled, with announced_at and cancelled_at", got)
+	}
+	checkProblem(t, eventStep(t, router, id, "cancel", `"3"`), http.StatusConflict,
+		problemJSON(409, "can't cancel an event with status cancelled", path))
+
+	// An announced event that has ended took place.
+	ended := postEvent(t, router, eventJSON(layout.ID, "Ended", 15))
+	announce(ended)
+	if _, err := pool.Exec(t.Context(), `UPDATE events SET starts_at = '2025-05-01T20:00:00Z',
+		ends_at = '2025-05-01T23:00:00Z' WHERE id = $1`, ended); err != nil {
+		t.Fatalf("move to the past: %v", err)
+	}
+	checkProblem(t, eventStep(t, router, ended, "cancel", `"2"`), http.StatusConflict,
+		problemJSON(409, "event has ended: it took place and can't be cancelled", eventPath(ended)+"/cancel"))
+}

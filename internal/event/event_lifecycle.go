@@ -22,6 +22,9 @@ const (
 	EventAnnounce EventAction = "announce"
 	// EventReschedule changes an announced event's times; it stays announced.
 	EventReschedule EventAction = "reschedule"
+	// EventCancel calls off an announced event: it won't happen, frees the slot, and its tickets
+	// are refunded (M7). It is final.
+	EventCancel EventAction = "cancel"
 )
 
 // transition is a row of the table: the statuses an action starts from, and where it leads.
@@ -34,11 +37,12 @@ type transition struct {
 // "Event lifecycle"):
 //
 //	draft --submit--> submitted --confirm--> confirmed --announce--> announced --reschedule--> announced
+//	announced --cancel--> cancelled
 //	draft <--decline-- submitted
 //	draft <--withdraw-- submitted, confirmed
 //
 // Anything not in it is refused, e.g. announcing a draft (the venue hasn't agreed) or anything
-// once cancelled. Cancelling comes with the edit rules (M1 step 11).
+// once cancelled: cancelled is final.
 //
 // The table only says what is allowed. Each action's query sets the status with compare and set
 // (WHERE status = the from status and version = the expected one), so two requests at the same
@@ -50,6 +54,7 @@ var transitions = map[EventAction]transition{
 	EventWithdraw:   {from: []EventStatus{EventSubmitted, EventConfirmed}, to: EventDraft},
 	EventAnnounce:   {from: []EventStatus{EventConfirmed}, to: EventAnnounced},
 	EventReschedule: {from: []EventStatus{EventAnnounced}, to: EventAnnounced},
+	EventCancel:     {from: []EventStatus{EventAnnounced}, to: EventCancelled},
 }
 
 // TransitionError is an action the event's status doesn't allow, e.g. submitting an event that

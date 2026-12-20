@@ -209,6 +209,12 @@ func (h eventHandler) reschedule(c *gin.Context) {
 	writeEvent(c, http.StatusOK, e)
 }
 
+// cancel handles POST /api/v1/admin/events/:id/cancel of the version named in If-Match: an
+// announced event that hasn't ended is called off, for good, and frees the slot.
+func (h eventHandler) cancel(c *gin.Context) {
+	h.step(c, h.service.Cancel)
+}
+
 // withdraw handles POST /api/v1/admin/events/:id/withdraw of the version named in If-Match: a
 // submitted or confirmed event goes back to draft and frees the slot.
 func (h eventHandler) withdraw(c *gin.Context) {

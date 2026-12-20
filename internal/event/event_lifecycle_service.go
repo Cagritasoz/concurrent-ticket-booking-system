@@ -21,6 +21,8 @@ var (
 	ErrHallSlotTaken = errors.New("another event holds the hall at this time")
 	// ErrEventStarted: the event's start has passed, so the venue can't be asked for it.
 	ErrEventStarted = errors.New("event has started")
+	// ErrEventEnded: the event is over, so it took place and can't be cancelled.
+	ErrEventEnded = errors.New("event has ended")
 )
 
 // Submit sends a draft event to the venue, asking for its date and layout, and returns it as
@@ -78,7 +80,7 @@ func (s *EventService) Submit(ctx context.Context, id uuid.UUID, version int) (E
 // Withdraw takes a submitted or confirmed event back to draft, at the organizer's request, and
 // returns it as stored: it frees the hall's time slot, and can be changed and submitted again.
 // It fails, storing nothing, with ErrEventNotFound, ErrVersionMismatch, or a *TransitionError if
-// it is a draft, announced or cancelled (an announced event is cancelled instead, M1 step 11).
+// it is a draft, announced or cancelled (an announced event is cancelled instead).
 func (s *EventService) Withdraw(ctx context.Context, id uuid.UUID, version int) (Event, error) {
 	var withdrawn Event
 	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -453,6 +455,40 @@ func (s *EventService) Reschedule(ctx context.Context, id uuid.UUID, version int
 		return Event{}, err
 	}
 	return rescheduled, nil
+}
+
+// Cancel calls off an announced event and returns it as stored: cancelled, for good, with its
+// hall's time slot freed. Its tickets stay, as history: from M3 a cancelled event sells nothing,
+// and its bookings are refunded in M7. It fails, storing nothing, with ErrEventNotFound,
+// ErrVersionMismatch, a *TransitionError if it isn't announced (one that isn't announced yet is
+// withdrawn or deleted instead), or ErrEventEnded once its end has passed: it took place. An
+// event that has started but not ended can be cancelled, e.g. a show stopped halfway.
+//
+// It locks only the event: nothing above it depends on the cancel. The rules that count events
+// past the draft stage (a frozen layout, the venue's place) count a cancelled event as they
+// counted it announced, and the slot is freed by the update itself.
+func (s *EventService) Cancel(ctx context.Context, id uuid.UUID, version int) (Event, error) {
+	var cancelled Event
+	err := postgres.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		row, err := lockForStep(ctx, q, id, toVersion(version), EventCancel)
+		if err != nil {
+			return err
+		}
+		if !row.EndsAt.After(s.now()) {
+			return ErrEventEnded
+		}
+		stored, err := q.CancelEvent(ctx, eventdb.CancelEventParams{ID: id, Version: row.Version})
+		if err != nil {
+			return fmt.Errorf("cancel event %s: %w", id, err)
+		}
+		cancelled = toEvent(stored)
+		return nil
+	})
+	if err != nil {
+		return Event{}, err
+	}
+	return cancelled, nil
 }
 
 // lockVenueOf locks the venue of the hall FOR SHARE, until the transaction ends. Unlike lockHall

@@ -119,6 +119,19 @@ UPDATE events SET
 WHERE id = @id AND version = @version AND status IN ('submitted', 'confirmed')
 RETURNING *;
 
+-- name: CancelEvent :one
+-- CancelEvent calls off an announced event: it becomes cancelled with cancelled_at, for good,
+-- and frees the hall's time slot (cancelled events are outside events_no_overlap_in_hall's
+-- WHERE). Its tickets stay, as history; bookings are refunded in M7. pgx.ErrNoRows means it
+-- isn't announced or has another version: run it after GetEventForUpdate, which tells them apart.
+UPDATE events SET
+    status = 'cancelled',
+    cancelled_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = @id AND version = @version AND status = 'announced'
+RETURNING *;
+
 -- name: ConfirmEvent :one
 -- ConfirmEvent is the venue agreeing to a submitted event's date and layout: it becomes confirmed
 -- and gets its confirmed_at. Its layout is frozen from now on (LayoutHasEventsPastDraft). The slot

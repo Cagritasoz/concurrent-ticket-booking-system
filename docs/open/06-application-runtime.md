@@ -159,6 +159,7 @@ Unknown routes get Gin's default `404 page not found`.
 | POST | `/api/v1/admin/events/{id}/announce` | `200` with the event (`announced`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Announce a confirmed event** once it is ready (it has tickets, every tier has some, every ticket can be sold and fits its section and the hall): it becomes public. Needs `If-Match`. |
 | POST | `/api/v1/admin/events/{id}/reschedule` | `200` with the event (still `announced`, with `rescheduled_at`) and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Reschedule an announced event**: a JSON Merge Patch of its times only. Needs `If-Match`. |
 | POST | `/api/v1/admin/events/{id}/withdraw` | `200` with the event (a `draft`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Withdraw a submitted or confirmed event**: back to draft, freeing the slot. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/cancel` | `200` with the event (`cancelled`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Cancel an announced event** that hasn't ended: called off for good, and the slot freed. Needs `If-Match`. |
 | POST | `/api/v1/admin/series` | `201` with the series, its `ETag` and a `Location` header, or `400` / `413` / `415` | **Create a series.** |
 | GET | `/api/v1/admin/series?limit=20&cursor=...` | `200` with one page of series, or `400` (bad `limit` or `cursor`) | **List series** by name, page by page. |
 | GET | `/api/v1/admin/series/{id}` | `200` with the series and its `ETag`, or `404` | **Read a series.** |
@@ -521,20 +522,21 @@ to another layout. The body names the layout:
   `draft`, `submitted`, `confirmed`, `cancelled`), by start time, in pages with a `next_cursor`
   like the venue list.
 
-**The event lifecycle** (M1 step 10) moves an event through its statuses, one request per step,
+**The event lifecycle** (M1 steps 10 and 11) moves an event through its statuses, one request per step,
 each a `POST` without a body to `/events/{id}/{step}` with `If-Match`, answered `200` with the
 event as stored and its new `ETag`:
 
 ```
 draft --submit--> submitted --confirm--> confirmed --announce--> announced --reschedule--> announced
+announced --cancel--> cancelled
 draft <--decline-- submitted
 draft <--withdraw-- submitted, confirmed
 ```
 
 - **The status table** (`event_lifecycle.go`) is the whole state machine in one place: each step,
   the statuses it starts from and the one it leads to. Any other step is a 409 "can't submit an
-  event with status confirmed" (the step and the current status). Built: `submit`,
-  `confirm`, `decline`, `withdraw`, `announce` and `reschedule`; cancelling comes in step 11.
+  event with status confirmed" (the step and the current status): `submit`, `confirm`, `decline`,
+  `withdraw`, `announce`, `reschedule` and `cancel`. Cancelled is final.
 - **Each step is a compare-and-set update** that names the status it moves from and the version,
   with the event locked, so of two requests at the same moment only one acts; the other gets 412
   or the 409 above. The table's CHECKs keep the step times (`submitted_at`, `confirmed_at`, …) in
@@ -594,6 +596,16 @@ draft <--withdraw-- submitted, confirmed
   is checked against the hall's other events by the update itself, as for submit (409 "another
   event holds the hall at this time…"). Times that change nothing store nothing and return the
   event as it is. Only the event is locked. From M2 the venue manager agrees to the new date.
+- **Cancel** calls off an announced event (M1 step 11): it becomes `cancelled` with `cancelled_at`,
+  for good, and frees the hall's slot (cancelled events don't hold one), so another event can be
+  submitted for the evening and the hall or venue archived once no upcoming events are left. Only
+  an announced event is cancelled; one that isn't announced yet is withdrawn or deleted instead.
+  **An event can be cancelled until it ends**, a show stopped halfway too; once its end has passed
+  it took place (409 "event has ended: it took place and can't be cancelled"). Its tickets stay, as
+  history; from M3 a cancelled event sells nothing, and its bookings are refunded in M7. Only the
+  event is locked: the rules that count events past the draft stage (a frozen layout, the venue's
+  place) count a cancelled event as they counted it announced. There is no reason field: the
+  schema has none, and customers are told by the refund flow (M7).
   other event of it is past draft). An announced event is cancelled instead (step 11).
 
 **Series** (M1 step 8) group events shown as one production (a film's showings, a season's home
@@ -948,6 +960,7 @@ application/problem+json`:
 | `409` | submitting an event for a time another event of the hall holds | "another event holds the hall at this time: choose another time, or withdraw that event" |
 | `409` | announcing an event that isn't ready | "event isn't ready to announce: no tickets: give its tiers seats or places" or "…: tiers without tickets: Empty; tiers without a price: VIP; pass_only tiers no pass uses: Quota; Floor holds 200 but has 300 tickets; the hall holds 250 but the event has 300 tickets" (only the problems it has) |
 | `409` | submitting, confirming, announcing or rescheduling an event whose start has passed | "event has started: a date that has passed can't be submitted, confirmed, announced or rescheduled" |
+| `409` | cancelling an event whose end has passed | "event has ended: it took place and can't be cancelled" |
 | `409` | deleting an announced or cancelled event | "event is announced: cancel it instead" |
 | `409` | deleting a series with events, or with passes | "series has events: only an empty series can be deleted" / "series has passes: only an empty series can be deleted" |
 | `409` | creating or renaming a tier onto a name another tier of the event has (ignoring case) | "another tier of this event already has this name" |

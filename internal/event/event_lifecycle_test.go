@@ -19,6 +19,7 @@ func TestNextStatus(t *testing.T) {
 		EventWithdraw:   {EventSubmitted: EventDraft, EventConfirmed: EventDraft},
 		EventAnnounce:   {EventConfirmed: EventAnnounced},
 		EventReschedule: {EventAnnounced: EventAnnounced},
+		EventCancel:     {EventAnnounced: EventCancelled},
 	}
 	if len(allowed) != len(transitions) {
 		t.Fatalf("the table has %d actions, this test %d", len(transitions), len(allowed))

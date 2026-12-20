@@ -44,6 +44,11 @@
 - **Next:** the rest of step 11, one stop at a time: the edit rules of an announced event (admin
   holds and kills, unsold tickets moved between tiers, prices for new bookings), frozen layouts and
   their copies, and a pass's lifecycle (announce and cancel); then step 12 closes M1.
+- **Known gap (noted 2026-12-20, not fixed yet):** archiving a layout and restoring it brings it
+  back as `draft`, even when events past draft use it, so its sections and seats can be changed
+  again (a cancelled event makes this easy to reach). Chosen fix: restore a used layout as
+  `active`, so it stays frozen and changes go through a copy. It will be fixed with frozen layouts
+  or in the review of every rule and implicit state machine before M1 closes.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`

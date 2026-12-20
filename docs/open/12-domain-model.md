@@ -341,8 +341,29 @@ force a redesign of bookings the day passes are sold. Rules that are per event (
 limit, "one open booking per event per customer") are checked through the items. All items of a
 booking are in one currency.
 
-A booking item copies what was sold: the tier's and ticket type's names and the price (or the
-allocated share of a pass price), so later renames and price changes don't alter a past sale.
+**A booking item keeps both a reference and a copy.** It references its ticket (a foreign key),
+for what still happens to the sale: releasing the seat on a refund, checking in at the door, and
+the unique index that keeps a ticket in one active booking. And it copies, into plain columns of
+its own, what was sold and printed on the ticket, so the receipt, the PDF and the email are read
+from the booking alone and later changes elsewhere don't alter a past sale:
+
+| Copied | Why it is copied |
+|---|---|
+| The price paid, its currency (or the allocated share of a pass price) | Prices can change for new bookings after announcing |
+| The tier's and the ticket type's names | What was bought; also read without joining |
+| The venue's name and the hall's name | Still editable after an event is confirmed (a venue renamed, e.g. by a naming-rights deal) |
+| The venue's address and time zone | Locked once a confirmed event is in the venue, but part of what was sold |
+| The event's name and its start, as sold | The name can't change after announcing; the start moves with a reschedule, and the copy shows what it was when bought (M7's refund policy may need it) |
+| The section's name, the row and seat labels | Frozen with the layout, but printed on the ticket |
+
+They are copied **when the booking is created** (the hold, before payment), in the transaction that
+inserts it: the customer pays the price shown during the countdown. The copy is a record: the
+**valid date is always the event's current one**, since a reschedule keeps tickets valid. Columns
+like `venue_name text NOT NULL` cost about a hundred bytes per ticket sold. Versioning every row
+of the venue tree instead (history tables with valid-from and valid-to times) would answer the same
+question with far more joins and migrations; orders everywhere copy their lines (an e-commerce
+order line, a Stripe invoice line, an e-fatura).
+
 When M3 designs `booking_items`, a foreign key from `(tier_id, ticket_type_id)` to `tier_prices`
 can make the database refuse a type that isn't sold in the ticket's tier.
 

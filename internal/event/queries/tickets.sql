@@ -181,3 +181,35 @@ SELECT EXISTS (
     SELECT 1 FROM tickets
     WHERE tier_id IN (SELECT tt.id FROM ticket_tiers tt WHERE tt.event_id = @event_id)
 );
+
+-- The event's tickets, for admins to see what it offers (M1 step 10).
+
+-- name: ListEventTickets :many
+-- ListEventTickets returns one page of the event's tickets in the layout's order: by section
+-- (position, then name), then row and seat position, with id deciding between the places of a
+-- standing section, which have no seat (their positions count as 0). Each comes with its tier,
+-- section and seat, and the sort values a cursor needs. tier_id and section_id, when not null,
+-- keep only that tier's or section's tickets. It is keyset pagination, like ListEvents: pass the
+-- sort values of the last ticket of the previous page, or zeros, '' and the zero UUID for the
+-- first page (section positions start at 1). No index of tickets starts with event_id, so they
+-- are found through the event's tiers (tickets_tier_id_status_idx), as DeleteEventTickets does.
+-- The sort spans tickets, sections and seats, so Postgres sorts the event's tickets for each page:
+-- fine for one event, even a stadium's.
+SELECT t.id, t.kind, t.status, t.tier_id, tt.name AS tier_name,
+       t.section_id, sec.name AS section_name, sec.position AS section_position,
+       t.seat_id, s.row_label, s.seat_label,
+       COALESCE(s.row_position, 0)::integer AS row_position,
+       COALESCE(s.seat_position, 0)::integer AS seat_position
+FROM tickets t
+JOIN ticket_tiers tt ON tt.id = t.tier_id
+JOIN sections sec ON sec.id = t.section_id
+LEFT JOIN seats s ON s.id = t.seat_id
+WHERE t.tier_id IN (SELECT et.id FROM ticket_tiers et WHERE et.event_id = @event_id)
+  AND (sqlc.narg(tier_id)::uuid IS NULL OR t.tier_id = sqlc.narg(tier_id)::uuid)
+  AND (sqlc.narg(section_id)::uuid IS NULL OR t.section_id = sqlc.narg(section_id)::uuid)
+  AND (sec.position, sec.name, COALESCE(s.row_position, 0), COALESCE(s.seat_position, 0), t.id)
+    > (sqlc.arg(after_section_position)::integer, sqlc.arg(after_section_name)::text,
+       sqlc.arg(after_row_position)::integer, sqlc.arg(after_seat_position)::integer,
+       sqlc.arg(after_id)::uuid)
+ORDER BY sec.position, sec.name, COALESCE(s.row_position, 0), COALESCE(s.seat_position, 0), t.id
+LIMIT sqlc.arg(page_size)::integer;

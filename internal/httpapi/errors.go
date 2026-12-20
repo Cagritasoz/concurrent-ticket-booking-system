@@ -28,6 +28,8 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 	var (
 		invalid       *event.ValidationError
 		emptySections *event.EmptySeatedSectionsError
+		refused       *event.TransitionError
+		notReady      *event.AnnounceError
 		tooMany       *event.TooManyTicketsError
 		inOtherTiers  *event.SeatsInOtherTiersError
 		tooManyPlaces *event.TooManyPlacesError
@@ -86,6 +88,16 @@ func writeServiceError(c *gin.Context, logger *slog.Logger, err error) {
 		writeProblem(c, http.StatusConflict, "event is not a draft: once submitted it changes through its lifecycle")
 	case errors.Is(err, event.ErrEventAnnounced):
 		writeProblem(c, http.StatusConflict, "event is announced: cancel it instead")
+	case errors.As(err, &refused):
+		writeProblem(c, http.StatusConflict, refused.Error())
+	case errors.As(err, &notReady):
+		writeProblem(c, http.StatusConflict, notReady.Error())
+	case errors.Is(err, event.ErrHallSlotTaken):
+		writeProblem(c, http.StatusConflict, "another event holds the hall at this time: choose another time, or withdraw that event")
+	case errors.Is(err, event.ErrEventStarted):
+		writeProblem(c, http.StatusConflict, "event has started: a date that has passed can't be submitted, confirmed, announced or rescheduled")
+	case errors.Is(err, event.ErrEventEnded):
+		writeProblem(c, http.StatusConflict, "event has ended: it took place and can't be cancelled")
 	case errors.Is(err, event.ErrHasUpcomingEvents):
 		writeProblem(c, http.StatusConflict, "it has upcoming events: they must take place or be cancelled first")
 	case errors.Is(err, event.ErrUsedByEvents):

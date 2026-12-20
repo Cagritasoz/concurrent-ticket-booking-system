@@ -297,6 +297,15 @@ func TestEvent_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		{"GET", get(t, router, path), path},
 		{"PATCH", patch(t, router, path, `"1"`, `{"name": "X"}`), path},
 		{"DELETE", sendIfMatch(t, router, http.MethodDelete, path, `"1"`, "", ""), path},
+		{"submit", sendIfMatch(t, router, http.MethodPost, path+"/submit", `"1"`, "", ""), path + "/submit"},
+		{"withdraw", sendIfMatch(t, router, http.MethodPost, path+"/withdraw", `"1"`, "", ""), path + "/withdraw"},
+		{"cancel", sendIfMatch(t, router, http.MethodPost, path+"/cancel", `"1"`, "", ""), path + "/cancel"},
+		{"confirm", sendIfMatch(t, router, http.MethodPost, path+"/confirm", `"1"`, "", ""), path + "/confirm"},
+		{"announce", sendIfMatch(t, router, http.MethodPost, path+"/announce", `"1"`, "", ""), path + "/announce"},
+		{"reschedule", sendIfMatch(t, router, http.MethodPost, path+"/reschedule", `"1"`, "application/json", `{}`),
+			path + "/reschedule"},
+		{"decline", sendIfMatch(t, router, http.MethodPost, path+"/decline", `"1"`, "application/json", `{"reason": "No"}`),
+			path + "/decline"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

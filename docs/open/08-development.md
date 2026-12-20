@@ -162,6 +162,11 @@ migration targets (up, down, up) against a throwaway Postgres service, and `make
 `make check` covers the lint and test parts locally. `examples/` is not part of CI. The golangci-lint and sqlc versions are pinned, so when upgrading one, change it in
 the workflow and in the prerequisites above together (and run `make generate` for sqlc).
 
+A new pull request on GitHub starts from `.github/pull_request_template.md`: what it does, why,
+the changes as short bullets, optional extended explanations, and checks to tick off before it
+merges (formatting, lint, `sqlc diff`, the `-race` tests, mutation-checked tests, races tested,
+docs updated, no edited migrations, no secrets, CI green).
+
 Try the endpoints while the app runs:
 
 ```bash
@@ -230,3 +235,30 @@ applies to later commands there.
     doesn't allow import cycles.
 - Every test run uses `-race`. CI runs the full set, including the Postgres tests.
 - `examples/` is not part of the regular test runs.
+
+## Commit messages
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/) (decided 2026-12-10;
+earlier commits don't):
+
+```
+feat(events): announce confirmed events once they are ready
+
+- Add POST /events/{id}/announce to make a confirmed event public
+- Require a price for every single or shared tier
+- Test every problem listed, then fixed one by one
+- Document announce, its endpoint, errors and decision
+```
+
+- **Subject:** `type(scope): summary`, the summary in lower case, in the imperative ("add", not
+  "added"), without a full stop, short enough to read in `git log --oneline`.
+- **Types:** `feat` (a new capability), `fix` (a bug fix), `refactor` (code changed without
+  changing behavior), `test` (tests only), `docs` (documentation only), `build` (dependencies,
+  tools, Makefile), `ci` (the CI workflow), `perf` (faster, same behavior), `chore` (anything else,
+  e.g. housekeeping). A step that adds a feature with its tests and docs is one `feat` commit.
+- **Scope** (optional): the area changed, e.g. `events`, `passes`, `tiers`, `venues`, `layouts`,
+  `httpapi`, `migrations`, `config`.
+- **Breaking changes:** `!` after the type or scope (`feat(events)!: …`), with a
+  `BREAKING CHANGE: …` line explaining it.
+- **Body:** after a blank line, flat `-` bullets, one short line each, one fact per bullet: what
+  changed, then the tests, then the docs. No paragraphs and no nested bullets.

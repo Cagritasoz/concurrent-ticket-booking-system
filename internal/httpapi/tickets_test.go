@@ -227,6 +227,7 @@ func TestTickets_DatabaseFailureIs500WithoutDetails(t *testing.T) {
 		{e.stallsSeats + "/remove", post(t, router, e.stallsSeats+"/remove", "application/json", block)},
 		{pit + "/places/" + e.floor.ID.String(), put(t, router, pit+"/places/"+e.floor.ID.String(), `{"places": 1}`)},
 		{pit + "/places", get(t, router, pit+"/places")},
+		{eventPath(e.eventID) + "/tickets", get(t, router, eventPath(e.eventID)+"/tickets")},
 	} {
 		checkProblem(t, tt.rec, http.StatusInternalServerError, fmt.Sprintf(`{
 			"type": "about:blank", "title": "Internal Server Error", "status": 500, "instance": %q
@@ -395,5 +396,93 @@ func TestTickets_BlockDeletesAndMoves(t *testing.T) {
 	}
 	if got := ticketTiers(t, pool, e.eventID); got["Stalls"] != 1 || got["Pit"] != 1 || len(got) != 2 {
 		t.Errorf("tickets after refusals: got %v, want Stalls 1, Pit 1", got)
+	}
+}
+
+func TestEventTickets_ListsInPages(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	e := newSeatedEvent(t, router, pool)
+	post(t, router, e.stallsSeats, "application/json", fmt.Sprintf(`{"section_ids": [%q]}`, e.block.ID))
+	pit := strings.TrimSuffix(e.standingSeats, "/seats")
+	put(t, router, pit+"/places/"+e.floor.ID.String(), `{"places": 2}`)
+	stallsID := strings.TrimSuffix(strings.TrimPrefix(e.stallsSeats, tiersPath+"/"), "/seats")
+	ticketsURL := eventPath(e.eventID) + "/tickets"
+
+	// The first page in full: Block 101's seats in order, then the Floor, which has no seats.
+	rec := get(t, router, ticketsURL+"?limit=2")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first page: got %d\n%s", rec.Code, rec.Body)
+	}
+	page := decodeMap(t, rec)
+	tickets := page["tickets"].([]any)
+	seated := func(i int) string {
+		return fmt.Sprintf(`{"id": %q, "kind": "seated", "status": "available", "tier_id": %q,
+			"tier_name": "Stalls", "section_id": %q, "section_name": "Block 101", "seat_id": %q,
+			"row_label": "A", "seat_label": "%d"}`,
+			tickets[i].(map[string]any)["id"], stallsID, e.block.ID, e.seats[i], i+1)
+	}
+	checkJSON(t, rec.Body.String(), fmt.Sprintf(`{"tickets": [%s, %s], "next_cursor": %q}`,
+		seated(0), seated(1), page["next_cursor"]))
+
+	// The next pages, with the cursor: A-3 and a Floor place, then the last place.
+	rec = get(t, router, ticketsURL+"?limit=2&cursor="+page["next_cursor"].(string))
+	page = decodeMap(t, rec)
+	tickets = page["tickets"].([]any)
+	third, floor := tickets[0].(map[string]any), tickets[1].(map[string]any)
+	if len(tickets) != 2 || third["seat_label"] != "3" || floor["section_name"] != "Floor" || page["next_cursor"] == nil {
+		t.Fatalf("second page: got %s", rec.Body)
+	}
+	checkJSON(t, mustJSON(t, floor), fmt.Sprintf(`{"id": %q, "kind": "standing", "status": "available",
+		"tier_id": %q, "tier_name": "Pit", "section_id": %q, "section_name": "Floor", "seat_id": null,
+		"row_label": null, "seat_label": null}`, floor["id"], strings.TrimPrefix(pit, tiersPath+"/"), e.floor.ID))
+	rec = get(t, router, ticketsURL+"?limit=2&cursor="+page["next_cursor"].(string))
+	page = decodeMap(t, rec)
+	if len(page["tickets"].([]any)) != 1 || page["next_cursor"] != nil {
+		t.Errorf("last page: got %s, want one ticket and no next_cursor", rec.Body)
+	}
+
+	// Filters: a tier, a section, and one without tickets, which is an empty list.
+	countOf := func(query string) int {
+		t.Helper()
+		rec := get(t, router, ticketsURL+"?"+query)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("?%s: got %d\n%s", query, rec.Code, rec.Body)
+		}
+		return len(decodeMap(t, rec)["tickets"].([]any))
+	}
+	if n := countOf("tier_id=" + stallsID); n != 3 {
+		t.Errorf("Stalls: got %d tickets, want 3", n)
+	}
+	if n := countOf("section_id=" + e.floor.ID.String()); n != 2 {
+		t.Errorf("Floor: got %d tickets, want 2", n)
+	}
+	vipID := strings.TrimSuffix(strings.TrimPrefix(e.vipSeats, tiersPath+"/"), "/seats")
+	checkJSON(t, get(t, router, ticketsURL+"?tier_id="+vipID).Body.String(), `{"tickets": [], "next_cursor": null}`)
+}
+
+func TestEventTickets_Refusals(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	e := newSeatedEvent(t, router, pool)
+	ticketsURL := eventPath(e.eventID) + "/tickets"
+
+	// Every unreadable parameter at once.
+	checkProblem(t, get(t, router, ticketsURL+"?limit=x&cursor=!&tier_id=a&section_id=b"), http.StatusBadRequest,
+		fieldProblems(ticketsURL, "limit", "must be a whole number between 1 and 500",
+			"cursor", "must be the next_cursor of a previous page", "tier_id", "must be a UUID", "section_id", "must be a UUID"))
+	checkProblem(t, get(t, router, ticketsURL+"?limit=501"), http.StatusBadRequest,
+		fieldProblems(ticketsURL, "limit", "must be between 1 and 500"))
+	for _, path := range []string{eventPath(uuid.New().String()) + "/tickets", eventPath("not-a-uuid") + "/tickets"} {
+		checkProblem(t, get(t, router, path), http.StatusNotFound, problemJSON(404, "event not found", path))
+	}
+}
+
+func TestEventTickets_DefaultPageIs100(t *testing.T) {
+	router, pool, _ := newVenueRouter(t)
+	e := newSeatedEvent(t, router, pool)
+	put(t, router, strings.TrimSuffix(e.standingSeats, "/seats")+"/places/"+e.floor.ID.String(), `{"places": 101}`)
+
+	page := decodeMap(t, get(t, router, eventPath(e.eventID)+"/tickets"))
+	if n := len(page["tickets"].([]any)); n != 100 || page["next_cursor"] == nil {
+		t.Errorf("without a limit: got %d tickets, next_cursor %v; want 100 and a next page", n, page["next_cursor"])
 	}
 }

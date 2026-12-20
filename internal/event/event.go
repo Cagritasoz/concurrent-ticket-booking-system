@@ -28,8 +28,8 @@ var (
 //
 // A draft is prepared by its organizer, private, and doesn't take the hall's time slot; the
 // venue is then asked for the date and layout (submitted), agrees (confirmed: the layout is now
-// frozen), and the organizer makes it public (announced). Only drafts are created and changed in
-// M1 step 8; the steps between statuses come with the lifecycle (M1 step 10).
+// frozen), and the organizer makes it public (announced). Events are created and changed as drafts
+// (M1 step 8); the steps between statuses are the lifecycle's (event_lifecycle.go).
 type EventStatus string
 
 const (

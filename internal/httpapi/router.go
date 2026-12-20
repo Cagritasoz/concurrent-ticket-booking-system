@@ -109,6 +109,13 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	admin.GET("/events/:id", eventRoutes.get)
 	admin.PATCH("/events/:id", eventRoutes.update)
 	admin.DELETE("/events/:id", eventRoutes.delete)
+	admin.POST("/events/:id/submit", eventRoutes.submit)
+	admin.POST("/events/:id/confirm", eventRoutes.confirm)
+	admin.POST("/events/:id/decline", eventRoutes.decline)
+	admin.POST("/events/:id/announce", eventRoutes.announce)
+	admin.POST("/events/:id/reschedule", eventRoutes.reschedule)
+	admin.POST("/events/:id/withdraw", eventRoutes.withdraw)
+	admin.POST("/events/:id/cancel", eventRoutes.cancel)
 
 	seriesRoutes := seriesHandler{service: series, events: events, logger: logger}
 	admin.POST("/series", seriesRoutes.create)
@@ -144,6 +151,7 @@ func NewRouter(logger *slog.Logger, readiness *Readiness, database Pinger,
 	admin.POST("/tiers/:id/seats/remove", ticketRoutes.removeSeats)
 	admin.PUT("/tiers/:id/places/:section_id", ticketRoutes.setPlaces)
 	admin.GET("/tiers/:id/places", ticketRoutes.listPlaces)
+	admin.GET("/events/:id/tickets", ticketRoutes.list)
 
 	passRoutes := passHandler{service: passes, logger: logger}
 	admin.POST("/series/:id/passes", passRoutes.create)

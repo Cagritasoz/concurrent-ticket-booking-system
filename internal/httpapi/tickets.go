@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"uuid"
@@ -13,7 +15,8 @@ import (
 // ticketHandler holds the handlers that give tiers what they sell. Putting seats in a tier is
 // POST /tiers/{id}/seats: it creates the seats' tickets. Taking them out is
 // POST /tiers/{id}/seats/remove: it deletes them. A standing tier is given places instead:
-// PUT /tiers/{id}/places/{section_id} sets how many of a standing section it has.
+// PUT /tiers/{id}/places/{section_id} sets how many of a standing section it has. Listing an
+// event's tickets is GET /events/{id}/tickets.
 type ticketHandler struct {
 	service *event.TicketService
 	logger  *slog.Logger
@@ -168,4 +171,108 @@ type tierPlacesResponse struct {
 	SectionName string    `json:"section_name"`
 	Capacity    int       `json:"capacity"`
 	Places      int       `json:"places"`
+}
+
+// list handles GET /api/v1/admin/events/:id/tickets?tier_id=&section_id=&limit=100&cursor=...,
+// one page of the event's tickets in the layout's order (section, row, seat), each with its tier,
+// section, seat and status. Every parameter is optional: tier_id and section_id keep only that
+// tier's or section's tickets, and the next page is asked for with the next_cursor of the previous
+// one, sent with the same filters. Text that isn't a UUID, a number or a cursor is a 400 naming
+// every such parameter at once.
+func (h ticketHandler) list(c *gin.Context) {
+	eventID, ok := eventID(c)
+	if !ok {
+		return
+	}
+	after, limit, problems := readPageParams(c, event.DefaultTicketPageSize, event.MaxTicketPageSize, decodeTicketCursor)
+	var filter event.TicketFilter
+	filter.TierID, problems = queryUUID(c, "tier_id", problems)
+	filter.SectionID, problems = queryUUID(c, "section_id", problems)
+	if len(problems) > 0 {
+		writeValidationProblem(c, problems)
+		return
+	}
+
+	page, err := h.service.ListTickets(c.Request.Context(), eventID, filter, after, limit)
+	if err != nil {
+		writeServiceError(c, h.logger, err)
+		return
+	}
+	resp := ticketListResponse{Tickets: make([]ticketResponse, len(page.Tickets))} // [] when empty, not null
+	for i, t := range page.Tickets {
+		resp.Tickets[i] = ticketResponse{ID: t.ID, Kind: string(t.Kind), Status: string(t.Status),
+			TierID: t.TierID, TierName: t.TierName, SectionID: t.SectionID, SectionName: t.SectionName,
+			SeatID: t.SeatID, RowLabel: t.RowLabel, SeatLabel: t.SeatLabel}
+	}
+	if page.Next != nil {
+		resp.NextCursor = new(encodeTicketCursor(*page.Next))
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// queryUUID reads an optional UUID query parameter: nil when it is left out, and a field error
+// added to problems when it isn't a UUID.
+func queryUUID(c *gin.Context, name string, problems []event.FieldError) (*uuid.UUID, []event.FieldError) {
+	s := c.Query(name)
+	if s == "" {
+		return nil, problems
+	}
+	id, err := uuid.Parse(s)
+	if err != nil {
+		return nil, append(problems, event.FieldError{Field: name, Message: "must be a UUID"})
+	}
+	return &id, problems
+}
+
+// ticketListResponse is the JSON form of one page of tickets, e.g.
+//
+//	{"tickets": [{"id": "...", "kind": "seated", "status": "available", "tier_id": "...",
+//	  "tier_name": "Stalls", "section_id": "...", "section_name": "Block 101", "seat_id": "...",
+//	  "row_label": "A", "seat_label": "1"}], "next_cursor": "..."}
+//
+// A standing ticket's seat_id, row_label and seat_label are null.
+type ticketListResponse struct {
+	Tickets    []ticketResponse `json:"tickets"`
+	NextCursor *string          `json:"next_cursor"`
+}
+
+type ticketResponse struct {
+	ID          uuid.UUID  `json:"id"`
+	Kind        string     `json:"kind"`
+	Status      string     `json:"status"`
+	TierID      uuid.UUID  `json:"tier_id"`
+	TierName    string     `json:"tier_name"`
+	SectionID   uuid.UUID  `json:"section_id"`
+	SectionName string     `json:"section_name"`
+	SeatID      *uuid.UUID `json:"seat_id"`
+	RowLabel    *string    `json:"row_label"`
+	SeatLabel   *string    `json:"seat_label"`
+}
+
+// ticketCursorJSON is what a cursor holds: the sort values and id of the last ticket of a page.
+type ticketCursorJSON struct {
+	SectionPosition int       `json:"section_position"`
+	SectionName     string    `json:"section_name"`
+	RowPosition     int       `json:"row_position"`
+	SeatPosition    int       `json:"seat_position"`
+	ID              uuid.UUID `json:"id"`
+}
+
+// encodeTicketCursor turns a cursor into opaque text, like encodeVenueCursor.
+func encodeTicketCursor(cursor event.TicketCursor) string {
+	b, _ := json.Marshal(ticketCursorJSON(cursor)) // numbers, a string and a UUID always encode
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// decodeTicketCursor is encodeTicketCursor in reverse.
+func decodeTicketCursor(s string) (event.TicketCursor, error) {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return event.TicketCursor{}, err
+	}
+	var cursor ticketCursorJSON
+	if err := json.Unmarshal(b, &cursor); err != nil {
+		return event.TicketCursor{}, err
+	}
+	return event.TicketCursor(cursor), nil
 }

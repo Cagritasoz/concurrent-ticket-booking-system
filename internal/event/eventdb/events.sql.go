@@ -12,6 +12,174 @@ import (
 	"uuid"
 )
 
+const announceEvent = `-- name: AnnounceEvent :one
+UPDATE events SET
+    status = 'announced',
+    announced_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status = 'confirmed'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type AnnounceEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// AnnounceEvent makes a confirmed event public: it becomes announced and gets its announced_at.
+// Run it after the checks below, with the event and its layout's tree locked.
+func (q *Queries) AnnounceEvent(ctx context.Context, arg AnnounceEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, announceEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const cancelEvent = `-- name: CancelEvent :one
+UPDATE events SET
+    status = 'cancelled',
+    cancelled_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status = 'announced'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type CancelEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// CancelEvent calls off an announced event: it becomes cancelled with cancelled_at, for good,
+// and frees the hall's time slot (cancelled events are outside events_no_overlap_in_hall's
+// WHERE). Its tickets stay, as history; bookings are refunded in M7. pgx.ErrNoRows means it
+// isn't announced or has another version: run it after GetEventForUpdate, which tells them apart.
+func (q *Queries) CancelEvent(ctx context.Context, arg CancelEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, cancelEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const confirmEvent = `-- name: ConfirmEvent :one
+UPDATE events SET
+    status = 'confirmed',
+    confirmed_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status = 'submitted'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type ConfirmEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// ConfirmEvent is the venue agreeing to a submitted event's date and layout: it becomes confirmed
+// and gets its confirmed_at. Its layout is frozen from now on (LayoutHasEventsPastDraft). The slot
+// stays held, as it was since the submit.
+func (q *Queries) ConfirmEvent(ctx context.Context, arg ConfirmEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, confirmEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const countEventTickets = `-- name: CountEventTickets :one
+SELECT count(*) FROM ticket_tiers tt
+JOIN tickets t ON t.tier_id = tt.id
+WHERE tt.event_id = $1
+`
+
+// CountEventTickets counts all the event's tickets, seated and standing, of every tier: an event
+// needs some to be announced, and the hall's capacity has to hold them.
+func (q *Queries) CountEventTickets(ctx context.Context, eventID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countEventTickets, eventID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createEvent = `-- name: CreateEvent :one
 INSERT INTO events (
     layout_id, hall_id, series_id, name, description,
@@ -69,6 +237,59 @@ func (q *Queries) CreateEvent(ctx context.Context, arg CreateEventParams) (Event
 		arg.Currency,
 		arg.PerCustomerLimit,
 	)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const declineEvent = `-- name: DeclineEvent :one
+UPDATE events SET
+    status = 'draft',
+    submitted_at = NULL,
+    decline_reason = $1,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $2 AND version = $3 AND status = 'submitted'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type DeclineEventParams struct {
+	DeclineReason *string
+	ID            uuid.UUID
+	Version       int32
+}
+
+// DeclineEvent is the venue saying no to a submitted event: it goes back to draft with the reason,
+// for the organizer, loses its submitted_at and frees the hall's time slot. The next submit
+// clears the reason.
+func (q *Queries) DeclineEvent(ctx context.Context, arg DeclineEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, declineEvent, arg.DeclineReason, arg.ID, arg.Version)
 	var i Event
 	err := row.Scan(
 		&i.ID,
@@ -264,6 +485,41 @@ func (q *Queries) LayoutHasUpcomingEvents(ctx context.Context, layoutID uuid.UUI
 	return exists, err
 }
 
+const listEmptyTiers = `-- name: ListEmptyTiers :many
+
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = $1
+  AND NOT EXISTS (SELECT 1 FROM tickets tk WHERE tk.tier_id = t.id)
+ORDER BY t.created_at, t.id
+`
+
+// What announcing checks (M1 step 10), each listing what is wrong, so the organizer sees every
+// problem at once. Run them with the event locked FOR UPDATE: its tiers, prices and tickets only
+// change with it locked. The sections can't change either: the layout is active and locked FOR
+// SHARE.
+// ListEmptyTiers returns the names of the event's tiers without tickets: no seats or places were
+// given to them, so they would show with nothing to buy. tickets_tier_id_status_idx finds a
+// tier's tickets.
+func (q *Queries) ListEmptyTiers(ctx context.Context, eventID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listEmptyTiers, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEvents = `-- name: ListEvents :many
 SELECT id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at FROM events
 WHERE status = $1
@@ -325,6 +581,47 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOverfullSections = `-- name: ListOverfullSections :many
+SELECT s.name, s.capacity, count(*) AS tickets
+FROM ticket_tiers tt
+JOIN tickets t ON t.tier_id = tt.id
+JOIN sections s ON s.id = t.section_id
+WHERE tt.event_id = $1 AND s.kind = 'standing'
+GROUP BY s.id, s.name, s.capacity, s.position
+HAVING count(*) > s.capacity
+ORDER BY s.position, s.id
+`
+
+type ListOverfullSectionsRow struct {
+	Name     string
+	Capacity *int32
+	Tickets  int64
+}
+
+// ListOverfullSections returns the standing sections that have more of the event's tickets, of
+// all tiers together, than their capacity. Places are checked against it when they are given, but
+// a capacity lowered later (in a layout set back to draft and activated again) is only found here.
+// The tickets are found through the event's tiers (tickets_tier_id_status_idx).
+func (q *Queries) ListOverfullSections(ctx context.Context, eventID uuid.UUID) ([]ListOverfullSectionsRow, error) {
+	rows, err := q.db.Query(ctx, listOverfullSections, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOverfullSectionsRow{}
+	for rows.Next() {
+		var i ListOverfullSectionsRow
+		if err := rows.Scan(&i.Name, &i.Capacity, &i.Tickets); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -403,6 +700,201 @@ func (q *Queries) ListSeriesEvents(ctx context.Context, arg ListSeriesEventsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const listUnpricedTiers = `-- name: ListUnpricedTiers :many
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = $1 AND t.sold_via IN ('single', 'shared')
+  AND NOT EXISTS (SELECT 1 FROM tier_prices p WHERE p.tier_id = t.id)
+ORDER BY t.created_at, t.id
+`
+
+// ListUnpricedTiers returns the names of the event's tiers sold as single tickets (single or
+// shared) that have no price: nothing could be bought in them. A pass_only tier has no prices.
+func (q *Queries) ListUnpricedTiers(ctx context.Context, eventID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUnpricedTiers, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnusedPassOnlyTiers = `-- name: ListUnusedPassOnlyTiers :many
+SELECT t.name FROM ticket_tiers t
+WHERE t.event_id = $1 AND t.sold_via = 'pass_only'
+  AND NOT EXISTS (SELECT 1 FROM pass_events pe WHERE pe.tier_id = t.id)
+ORDER BY t.created_at, t.id
+`
+
+// ListUnusedPassOnlyTiers returns the names of the event's pass_only tiers no pass takes tickets
+// from: their tickets could never be sold. pass_events_tier_id_idx finds the uses.
+func (q *Queries) ListUnusedPassOnlyTiers(ctx context.Context, eventID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUnusedPassOnlyTiers, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rescheduleEvent = `-- name: RescheduleEvent :one
+UPDATE events SET
+    starts_at = $1,
+    ends_at = $2,
+    doors_open_at = $3,
+    hall_reserved_from = $4,
+    hall_reserved_until = $5,
+    on_sale_at = $6,
+    off_sale_at = $7,
+    rescheduled_at = now(),
+    version = version + 1,
+    updated_at = now()
+WHERE id = $8 AND version = $9 AND status = 'announced'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type RescheduleEventParams struct {
+	StartsAt          time.Time
+	EndsAt            time.Time
+	DoorsOpenAt       *time.Time
+	HallReservedFrom  *time.Time
+	HallReservedUntil *time.Time
+	OnSaleAt          *time.Time
+	OffSaleAt         *time.Time
+	ID                uuid.UUID
+	Version           int32
+}
+
+// RescheduleEvent changes the times of an announced event, which stays announced, and sets
+// rescheduled_at. Its tickets stay valid for the new date. The new time is checked against the
+// hall's other events by the update itself (events_no_overlap_in_hall, 23P01), as for a submit, so
+// two changes at the same moment can't both take one evening. The times are checked by the table's
+// CHECKs too, like UpdateEvent's.
+func (q *Queries) RescheduleEvent(ctx context.Context, arg RescheduleEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, rescheduleEvent,
+		arg.StartsAt,
+		arg.EndsAt,
+		arg.DoorsOpenAt,
+		arg.HallReservedFrom,
+		arg.HallReservedUntil,
+		arg.OnSaleAt,
+		arg.OffSaleAt,
+		arg.ID,
+		arg.Version,
+	)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const submitEvent = `-- name: SubmitEvent :one
+
+UPDATE events SET
+    status = 'submitted',
+    submitted_at = now(),
+    decline_reason = NULL,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status = 'draft'
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type SubmitEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// The lifecycle (M1 step 10). Each step is its own compare-and-set query: it names the status it
+// moves from (with the version), so of two requests at the same moment only one can act on it;
+// the service decides first, from the status table (event_lifecycle.go), whether the step is
+// allowed. pgx.ErrNoRows means no row matched: run them after GetEventForUpdate, which tells the
+// cases apart. The CHECKs keep the times in line with the status (events_submitted_at_matches_status
+// and the others).
+// SubmitEvent sends a draft to the venue: it becomes submitted, gets its submitted_at and loses
+// the reason of an earlier decline. From now on it holds the hall's time slot: an event of the
+// same hall that already holds an overlapping one breaks events_no_overlap_in_hall (23P01). That
+// is decided by the update itself, so two submits for one slot can't both get it, however close
+// together they come: the second waits for the first to commit and is then refused.
+func (q *Queries) SubmitEvent(ctx context.Context, arg SubmitEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, submitEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateEvent = `-- name: UpdateEvent :one
@@ -540,4 +1032,56 @@ func (q *Queries) VenueHasUpcomingEvents(ctx context.Context, venueID uuid.UUID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const withdrawEvent = `-- name: WithdrawEvent :one
+UPDATE events SET
+    status = 'draft',
+    submitted_at = NULL,
+    confirmed_at = NULL,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND version = $2 AND status IN ('submitted', 'confirmed')
+RETURNING id, layout_id, hall_id, series_id, name, description, starts_at, ends_at, doors_open_at, hall_reserved_from, hall_reserved_until, on_sale_at, off_sale_at, currency, per_customer_limit, status, submitted_at, confirmed_at, announced_at, cancelled_at, decline_reason, rescheduled_at, version, created_at, updated_at
+`
+
+type WithdrawEventParams struct {
+	ID      uuid.UUID
+	Version int32
+}
+
+// WithdrawEvent takes a submitted or confirmed event back to draft, at the organizer's request:
+// its submitted_at and confirmed_at are cleared, and it frees the hall's time slot (and, once no
+// other event of the layout is past draft, the layout).
+func (q *Queries) WithdrawEvent(ctx context.Context, arg WithdrawEventParams) (Event, error) {
+	row := q.db.QueryRow(ctx, withdrawEvent, arg.ID, arg.Version)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.LayoutID,
+		&i.HallID,
+		&i.SeriesID,
+		&i.Name,
+		&i.Description,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.DoorsOpenAt,
+		&i.HallReservedFrom,
+		&i.HallReservedUntil,
+		&i.OnSaleAt,
+		&i.OffSaleAt,
+		&i.Currency,
+		&i.PerCustomerLimit,
+		&i.Status,
+		&i.SubmittedAt,
+		&i.ConfirmedAt,
+		&i.AnnouncedAt,
+		&i.CancelledAt,
+		&i.DeclineReason,
+		&i.RescheduledAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

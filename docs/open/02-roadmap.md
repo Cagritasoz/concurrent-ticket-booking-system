@@ -2,10 +2,11 @@
 
 ## Where we are
 
-- **Current milestone:** M1 Postgres + Event, merging into `main` in six parts (see below).
+- **Current milestone:** M1 Postgres + Event, merging into `main` in eleven parts (see below).
   Parts 1 (steps 1 to 6a, pull request #2), 2 (steps 6b to 7, pull request #3), 3 (step 8, pull
-  request #4) and 4 (step 9, pull request #5) are merged; part 5 (step 9b) is finished on
-  `milestone/postgres-pass-catalog` and waits for its pull request.
+  request #4), 4 (step 9, pull request #5) and 5 (step 9b, pull request #6) are merged; part 6
+  (step 10 and cancelling an event, on `milestone/postgres-event-lifecycle`) is finished and
+  waits for its pull request. Parts 7 to 11 are smaller: one stop each (decided 2026-12-21).
 - **Finished:** M0 Foundation, merged into `main` with CI green (entry point, config, logging,
   HTTP server with health checks and request IDs, graceful shutdown, endpoint and shutdown tests,
   Makefile, lint config and CI workflow).
@@ -37,12 +38,24 @@
   Step 9b (part 5): passes end to end, in five stops: tiers' `sold_via`, passes, pass prices,
   the events a pass covers, and what passes block elsewhere (an event's deletion, series,
   currency and, for a `same_seat` pass, layout; a tier's deletion; a pass's currency).
-- **Next:** the pull request for part 5, then part 6 (steps 10 to 12), starting with the event
-  lifecycle (step 10).
+- **Finished in part 6 of M1:** Step 10 (the event lifecycle) is done, in six stops: the status
+  table, submit and withdraw, confirm and decline, announce with its checks, reschedule, and an
+  event's tickets (`GET /events/{id}/tickets`, in keyset pages). Step 11 has started: cancelling
+  an announced event (`POST /events/{id}/cancel`) is done.
+- **Next:** merge part 6, then the rest of step 11, one stop and one part at a time: admin holds
+  and kills, the edit rules of an announced event (unsold tickets moved between tiers, prices for
+  new bookings), frozen layouts and their copies, and a pass's lifecycle (announce and cancel);
+  then step 12 closes M1.
+- **Known gap (noted 2026-12-20, not fixed yet):** archiving a layout and restoring it brings it
+  back as `draft`, even when events past draft use it, so its sections and seats can be changed
+  again (a cancelled event makes this easy to reach). Chosen fix: restore a used layout as
+  `active`, so it stays frozen and changes go through a copy. It will be fixed with frozen layouts
+  or in the review of every rule and implicit state machine before M1 closes.
 
 Each milestone is developed on branches named `milestone/{milestone name}`, branched from `main`.
 A large milestone merges in parts, each on its own branch `milestone/{milestone name}-{part}`
-with its own pull request (decided 2026-11-23). Every part, and so every milestone, ends with
+with its own pull request (decided 2026-11-23). From part 7 of M1 on, a part is about one stop,
+so each pull request stays small (decided 2026-12-21). Every part, and so every milestone, ends with
 `go test -race` green (unit and integration tests) and CI passing, so `main` always works. A
 migration is frozen once it is on `main`: later changes to its table are new migrations.
 
@@ -55,7 +68,12 @@ M1's parts:
 | 3 | `milestone/postgres-event-catalog` | 8 | Draft events, what they block in the venue tree, and event series end to end |
 | 4 | `milestone/postgres-ticket-catalog` | 9 | Ticket tiers, ticket types, prices, ticket creation |
 | 5 | `milestone/postgres-pass-catalog` | 9b | Passes, their prices, and the events and tiers they cover |
-| 6 | `milestone/postgres-event-lifecycle` | 10 to 12 | The event lifecycle, the edit rules, holds and kills, closing M1 |
+| 6 | `milestone/postgres-event-lifecycle` | 10, first stop of 11 | The event lifecycle, an event's tickets in pages, the confirm fix, cancelling an announced event |
+| 7 | `milestone/postgres-holds-kills` | 11 | Admin holds and kills on an announced event's tickets |
+| 8 | `milestone/postgres-announced-edits` | 11 | Unsold tickets moved between tiers, prices for new bookings |
+| 9 | `milestone/postgres-layout-copies` | 11 | Frozen layouts and their copies, and restoring a used layout as `active` |
+| 10 | `milestone/postgres-pass-lifecycle` | 11 | A pass's lifecycle: announce and cancel |
+| 11 | `milestone/postgres-event-close` | 12 | Close M1: API reference, an end-to-end test, CI green |
 
 ## Milestones
 
@@ -154,8 +172,8 @@ standing section.
 | 8 | **Events end to end** (tables from 6a): CRUD for draft events in an active layout (with the hall reservation, sales times and per-customer limit); delete only events that aren't announced; event series (create, list, rename, list a series' events by date, put an event in a series or take it out, delete an empty series); a venue that a confirmed event uses keeps its place: its `address` and `location` can no longer change (its name and description still can, e.g. a sponsor rename), so past events don't seem to have taken place somewhere else; a venue that moves is a new venue | Another `@RestController` + service | Done |
 | 9 | **Ticket tiers, types and prices end to end** (tables from 6a): tiers (name, description, kind, an optional per-customer limit), the event's ticket types (public, or admin-only such as a "Comp" type), and the price of each type in each tier (integer minor units in the event's currency); giving a tier seats (whole sections or single seats) or standing quantities creates their tickets in bulk (`INSERT … SELECT`, `generate_series`), with the event locked; a tier sold as whole sections (boxes, tables) is given whole sections only, never split with another tier | Child entities + bulk inserts + validation rules | Done |
 | 9b | **Passes end to end** (tables from 6a; decided 2026-12-06): a series' passes (name, description, kind, a seated pass's `seat_selection`), their own prices (`pass_prices`, public or admin like ticket types) and the events they cover, each with the tier its ticket comes from (`pass_events`); tiers can then be sold through passes (`sold_via` `pass_only` or `shared`, `single` until now). Before the event lifecycle, whose announce check needs every `pass_only` tier used by a pass | Child entities + composite foreign keys | Done |
-| 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Not started |
-| 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a) | Domain rules + pessimistic locking | Not started |
+| 10 | **The event lifecycle:** a pure Go status table (draft, submitted, confirmed, announced, cancelled) with compare-and-set updates for submit (claims the hall slot), confirm, decline (back to draft with a reason), withdraw, announce and reschedule; announce checks (the event is confirmed, the layout is active, every `single` or `shared` tier has a price and every `pass_only` tier is used by a pass, standing tickets fit their sections, all tickets fit the hall's capacity) in one transaction | Enum state machine + `@Transactional` service method | Done |
+| 11 | Cancel and edit rules: after announcing, unsold tickets can still be moved between tiers, held, released and killed, and prices changed for new bookings (decided 2026-11-23), enforced with locks so sold inventory can't be changed or removed underneath customers (invariant I14); layouts used by a confirmed event are frozen and can be copied (the copy's seats keep their `physical_seat_key`); **admin holds and kills** on an announced event's tickets (table from 6a); **a pass's lifecycle**: announce (with at least one price option) and cancel, moved here from step 10 (decided 2026-12-15) | Domain rules + pessimistic locking | In progress |
 | 12 | Close M1: API reference in `docs/open`, an end-to-end test (venue → hall → layout → seats → event → tiers → submit → confirm → announce → tickets exist), CI green | springdoc / REST docs + `@SpringBootTest` | Not started |
 
 ### What M1 has delivered so far
@@ -547,6 +565,54 @@ standing section.
   what stays allowed (a `per_event` pass's events move, other events and empty passes change), the
   way out once the pass lets go, a pass gaining the event while a currency change or a move waits
   for the event's lock, the endpoints, each checked by a mutation.
+- **Step 10 (done):** `event_lifecycle.go`: the status table, the event's state machine in
+  plain Go (each step, the statuses it starts from, the one it leads to; `nextStatus` returns the
+  new status or a `*TransitionError`, a 409 naming the step and the status), tested pair by pair
+  without a database. Submit and withdraw (`POST /events/{id}/submit`, `POST
+  /events/{id}/withdraw`, with `If-Match`): a compare-and-set query each, with the event locked;
+  submit locks the layout's tree first (it must be active, as for a new event), refuses an event
+  whose start has passed, clears a decline's reason and takes the hall's slot through
+  `events_no_overlap_in_hall` (409 when another event holds it); withdraw takes a submitted or
+  confirmed event back to draft and frees the slot. Tests: every step from every status, each
+  refusal storing nothing, two submits for one evening (the second waits and is refused), a submit
+  waiting for a deactivation of its layout, the endpoints.
+  Confirm and decline (`POST /events/{id}/confirm`, `POST /events/{id}/decline` with
+  `{"reason": "…"}`): the venue's answer to a submitted event; confirm locks the venue `FOR SHARE`
+  and then the event (a confirmed event fixes the venue's place), refuses a start that has passed
+  and freezes the layout; decline needs a reason (1 to 2000
+  characters), goes back to draft with it and frees the slot. Tests: each step and refusal, the
+  reason's limits, the slot held after confirm and freed after decline, a confirm and a withdraw
+  at the same moment (one winner), a confirm waiting for a move of its venue (fixed 2026-12-15:
+  confirm first locked only the event, so both could go through), the endpoints, each checked by a mutation.
+  Announce (`POST /events/{id}/announce`): locks the layout's tree and the event like submit,
+  refuses a start that has passed, and lists every reason the event isn't ready in one 409
+  (`*AnnounceError`): no tickets at all, tiers without tickets, `single` or `shared` tiers without a
+  price, `pass_only` tiers no pass uses,
+  standing sections with more tickets than their capacity, more tickets than the hall's capacity.
+  Tests: a ready event (at exactly the section's and the hall's capacity), an event without
+  tickets (without tiers, with an empty tier, then with one ticket), every problem listed
+  and then fixed, each refusal storing nothing (a layout that isn't active too), a price deleted
+  while the announce waits for the event's lock, a hall's capacity lowered while it waits for the
+  hall's, the endpoint, each checked by a mutation.
+  Reschedule (`POST /events/{id}/reschedule`, a JSON Merge Patch of the times only): the event
+  stays announced with `rescheduled_at`; the new times follow the draft rules with the start in
+  the future; `on_sale_at` can't change once sales have opened, `off_sale_at` always can; the slot
+  is checked by the update; same times store nothing. Tests: a move (old evening freed, new one
+  held), same times, each refusal storing nothing, the sales rule, two moves to one evening (the
+  second waits and is refused), the endpoint, each checked by a mutation.
+  An event's tickets (`GET /events/{id}/tickets?tier_id=&section_id=&limit=&cursor=`):
+  `ListEventTickets` and `TicketService.ListTickets`, each ticket with its tier, section, seat and
+  status, in the layout's order (section position and name, row and seat position, then id), in
+  keyset pages of 1 to 500 (default 100); `tier_id` and `section_id` narrow it; bad parameters are
+  one 400 naming each (`readPageParams`). Tests: the order (positions, not labels), page sizes,
+  each field, the filters (another event's tickets never show), a ticket removed between pages,
+  the refusals, the endpoint, each checked by a mutation.
+- **Step 11 (in progress):** cancel (`POST /events/{id}/cancel`, with `If-Match`): a
+  compare-and-set step from announced to cancelled, for good, with `cancelled_at`; frees the hall's
+  slot; allowed until the event ends (409 once it has, `ErrEventEnded`); locks only the event.
+  Tests: the cancel (slot freed, final afterwards), a show in progress, each refusal storing nothing
+  (every other status, an old version, an event that has ended), a cancel and a reschedule at once
+  (one winner), the endpoint, each checked by a mutation.
 
 ### Planned M1 endpoints
 
@@ -568,7 +634,7 @@ Paths are under `/api/v1/admin`. They are a plan and can change when each step i
 | 9 | `PUT /tiers/{id}/places/{section_id}`, `GET /tiers/{id}/places` | Set and list a standing tier's places in standing sections, within their capacity |
 | 9b | `POST /series/{id}/passes`, `GET /series/{id}/passes`, `GET /passes/{id}`, `PATCH /passes/{id}`, `DELETE /passes/{id}`, and the pass's prices and covered events | Manage a series' passes, their prices, and the events and tiers they cover |
 | 10 | `POST /events/{id}/submit`, `POST /events/{id}/confirm`, `POST /events/{id}/decline`, `POST /events/{id}/withdraw`, `POST /events/{id}/announce`, `POST /events/{id}/reschedule`, `GET /events/{id}/tickets` | Take an event through its lifecycle and list its tickets |
-| 11 | `POST /events/{id}/cancel`, `POST /layouts/{id}/copy` | Cancel an event; copy a frozen layout to change it |
+| 11 | `POST /events/{id}/cancel`, `POST /layouts/{id}/copy`, `POST /passes/{id}/announce`, `POST /passes/{id}/cancel` | Cancel an event; copy a frozen layout to change it; announce and cancel a pass |
 
 ### What M1 leaves out
 

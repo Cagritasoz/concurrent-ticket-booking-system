@@ -153,6 +153,13 @@ Unknown routes get Gin's default `404 page not found`.
 | GET | `/api/v1/admin/events/{id}` | `200` with the event and its `ETag`, or `404` | **Read an event**, of any status. |
 | PATCH | `/api/v1/admin/events/{id}` | `200` with the changed event and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Change a draft event** (JSON Merge Patch). Needs `If-Match`. |
 | DELETE | `/api/v1/admin/events/{id}` | `204` with no body, or `400` / `404` / `409` / `412` / `428` | **Delete an event** that isn't announced yet, with its tickets. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/submit` | `200` with the event (`submitted`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Submit a draft to the venue**: it takes the hall's time slot. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/confirm` | `200` with the event (`confirmed`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Confirm a submitted event** (the venue agrees): its layout is frozen from then on. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/decline` | `200` with the event (a `draft` with its `decline_reason`) and its new `ETag`, or `400` / `404` / `409` / `412` / `415` / `428` | **Decline a submitted event** (the venue says no), with a body `{"reason": "…"}`: back to draft, freeing the slot. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/announce` | `200` with the event (`announced`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Announce a confirmed event** once it is ready (it has tickets, every tier has some, every ticket can be sold and fits its section and the hall): it becomes public. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/reschedule` | `200` with the event (still `announced`, with `rescheduled_at`) and its new `ETag`, or `400` / `404` / `409` / `412` / `413` / `415` / `428` | **Reschedule an announced event**: a JSON Merge Patch of its times only. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/withdraw` | `200` with the event (a `draft`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Withdraw a submitted or confirmed event**: back to draft, freeing the slot. Needs `If-Match`. |
+| POST | `/api/v1/admin/events/{id}/cancel` | `200` with the event (`cancelled`) and its new `ETag`, or `404` / `409` / `412` / `428` | **Cancel an announced event** that hasn't ended: called off for good, and the slot freed. Needs `If-Match`. |
 | POST | `/api/v1/admin/series` | `201` with the series, its `ETag` and a `Location` header, or `400` / `413` / `415` | **Create a series.** |
 | GET | `/api/v1/admin/series?limit=20&cursor=...` | `200` with one page of series, or `400` (bad `limit` or `cursor`) | **List series** by name, page by page. |
 | GET | `/api/v1/admin/series/{id}` | `200` with the series and its `ETag`, or `404` | **Read a series.** |
@@ -178,6 +185,7 @@ Unknown routes get Gin's default `404 page not found`.
 | POST | `/api/v1/admin/tiers/{id}/seats/remove` | `200` with `{"removed": n}`, or `400` / `404` / `409` / `413` / `415` | **Take seats out of a seated tier**: deletes their tickets of this tier, until its event is announced. |
 | PUT | `/api/v1/admin/tiers/{id}/places/{section_id}` | `200` with `{"section_id", "places", "created", "deleted"}`, or `400` / `404` / `409` / `413` / `415` | **Set a standing tier's places** in a standing section: creates or deletes the difference, until its event is announced. No `If-Match`. |
 | GET | `/api/v1/admin/tiers/{id}/places` | `200` with `{"places": [...]}`, or `404` / `409` | **List a standing tier's places**, by section in the layout's order, each with the section's capacity. |
+| GET | `/api/v1/admin/events/{id}/tickets?tier_id=&section_id=&limit=100&cursor=...` | `200` with one page of tickets, or `400` (bad `limit`, `cursor`, `tier_id` or `section_id`) / `404` | **List an event's tickets** in the layout's order, page by page, of one tier or section if asked. |
 | POST | `/api/v1/admin/series/{id}/passes` | `201` with the pass (a `draft`), its `ETag` and a `Location` header (`/api/v1/admin/passes/{pass id}`), or `400` / `404` / `409` / `413` / `415` | **Create a pass** of a series. |
 | GET | `/api/v1/admin/series/{id}/passes` | `200` with `{"passes": [...]}`, or `404` (no such series) | **List a series' passes**, of every status, by name, all at once. |
 | GET | `/api/v1/admin/passes/{id}` | `200` with the pass and its `ETag`, or `404` | **Read a pass**, of any status. |
@@ -472,7 +480,7 @@ layout's version.
   capacity, not seats", also for its list: an empty list would read as "no seats yet"). Every change locks the venue, the hall, the layout and
   the section with shared locks, then the seat (`FOR UPDATE`) when it changes one.
 
-**Events** (M1 step 8; only drafts so far, the lifecycle comes in step 10) live at `/events`, not
+**Events** (M1 step 8; their lifecycle is step 10, below) live at `/events`, not
 under their layout: they are looked for by date and status across venues, and a draft can move
 to another layout. The body names the layout:
 
@@ -507,12 +515,98 @@ to another layout. The body names the layout:
 - **Only drafts change here** (409 "event is not a draft: once submitted it changes through its
   lifecycle"); a draft can move to another active layout, whose hall it then takes, unless it has
   tickets (409: they are in the old layout's sections; see "What tickets block" below). `status` is an
-  unknown field: it changes only through the lifecycle's requests (M1 step 10).
+  unknown field: it changes only through the lifecycle's requests (see "The event lifecycle" below).
 - **Delete** works until the event is announced, since nothing is sold before; an announced (or
   cancelled) event is a 409 "event is announced: cancel it instead".
 - **The list** has one status at a time (`announced`, the default, like `active` for venues;
   `draft`, `submitted`, `confirmed`, `cancelled`), by start time, in pages with a `next_cursor`
   like the venue list.
+
+**The event lifecycle** (M1 steps 10 and 11) moves an event through its statuses, one request per step,
+each a `POST` without a body to `/events/{id}/{step}` with `If-Match`, answered `200` with the
+event as stored and its new `ETag`:
+
+```
+draft --submit--> submitted --confirm--> confirmed --announce--> announced --reschedule--> announced
+announced --cancel--> cancelled
+draft <--decline-- submitted
+draft <--withdraw-- submitted, confirmed
+```
+
+- **The status table** (`event_lifecycle.go`) is the whole state machine in one place: each step,
+  the statuses it starts from and the one it leads to. Any other step is a 409 "can't submit an
+  event with status confirmed" (the step and the current status): `submit`, `confirm`, `decline`,
+  `withdraw`, `announce`, `reschedule` and `cancel`. Cancelled is final.
+- **Each step is a compare-and-set update** that names the status it moves from and the version,
+  with the event locked, so of two requests at the same moment only one acts; the other gets 412
+  or the 409 above. The table's CHECKs keep the step times (`submitted_at`, `confirmed_at`, …) in
+  line with the status.
+- **Submit** sends a draft to the venue and takes the hall's time slot. Its layout must be active
+  in an active hall and venue, as for a new event (the same 409s), and locked the same way, so it
+  can't be deactivated or archived meanwhile. The start must not have passed (409 "event has
+  started: a date that has passed can't be submitted, confirmed, announced or rescheduled"). A decline's reason
+  is cleared. **The slot is decided by the update itself**: `events_no_overlap_in_hall` counts
+  submitted, confirmed and announced events, so an overlapping one is a 409 "another event holds the hall at this time:
+  choose another time, or withdraw that event", and of two submits for one evening the second
+  waits for the first and is then refused, however close together they come.
+- **Withdraw** takes a submitted or confirmed event back to draft, at the organizer's request: its
+  `submitted_at` and `confirmed_at` are cleared, and it frees the slot (and its layout, once no
+- **Confirm** is the venue agreeing to a submitted event: it gets its `confirmed_at`, keeps the
+  slot, and its layout is frozen from then on (it can't be deactivated; a copy changes it, step
+  11). A start that has passed is the same 409 as for submit. It locks the venue (`FOR SHARE`)
+  and then the event: a confirmed event fixes the venue's address, location and time zone, so a
+  confirm and a change of those wait for each other instead of both going through. Nothing else
+  above the event is locked: a submitted event already keeps its layout from being deactivated or
+  archived.
+- **Decline** is the venue saying no to a submitted event, with a body `{"reason": "The hall is
+  booked for maintenance"}` (required, trimmed, at most 2000 characters; 400 otherwise): the
+  event goes back to draft with the reason in `decline_reason`, for the organizer, and frees the
+  slot. The next submit clears the reason. A confirmed event isn't declined; its organizer
+  withdraws it.
+- **Announce** makes a confirmed event public (`announced_at`); single tickets sell between
+  `on_sale_at` and `off_sale_at` once bookings exist (M3). It locks the layout's tree like submit
+  (the layout must still be active) and then the event, refuses a start that has passed (the same
+  409), and checks that the event is ready, listing **every** problem at once in one 409 "event
+  isn't ready to announce: …", e.g. "tiers without tickets: Empty; tiers without a price: VIP, Box;
+  pass_only tiers no pass uses: Quota; Floor holds 200 but has 300 tickets; the hall holds 250 but
+  the event has 300 tickets":
+  - the event has tickets ("no tickets: give its tiers seats or places", which also covers an event
+    without tiers), and every tier has some ("tiers without tickets: …"): an empty tier would show
+    with nothing to buy. "Announce now, sell later" is what `on_sale_at` is for: the inventory is
+    ready when the event goes public, and sales open at that time;
+  - every tier sold as single tickets (`single` or `shared`) has at least one price;
+  - every `pass_only` tier is used by a pass (its tickets can't be sold otherwise);
+  - each standing section's tickets, of all tiers together, fit its capacity (places are checked
+    when given, but a capacity lowered later in a layout set back to draft is found here);
+  - all the event's tickets fit the hall's capacity, when the hall has one.
+
+  The checks run with the event locked, so a tier, price or ticket changed at the same moment is
+  either seen or waits. They hold at the moment of announcing; a draft pass dropping a `pass_only`
+  tier, or a hall's capacity lowered afterwards, is for the edit rules after announcing (step 11).
+- **Reschedule** changes an announced event's times; it stays announced, gets `rescheduled_at`,
+  and its tickets stay valid for the new date (whether customers may ask for a refund instead is
+  M7's refund policy). The body is a JSON Merge Patch of the times only (`starts_at`, `ends_at`,
+  `doors_open_at`, `hall_reserved_from`, `hall_reserved_until`, `on_sale_at`, `off_sale_at`): only
+  those sent change, null clears an optional one, and any other field is a 400 (an announced event
+  changes nothing else this way). The new times follow the draft rules (every problem at once, 400
+  per field) and the new start must be in the future; an event that has started is the same 409 as
+  for submit. **Sales that have opened stay open**: once `on_sale_at` has passed (or was null, sales
+  opening at the announcement) it can't change (400 `on_sale_at`: "sales have opened: it can't
+  change"); `off_sale_at` can always change, to close sales in line with the new date. The new time
+  is checked against the hall's other events by the update itself, as for submit (409 "another
+  event holds the hall at this time…"). Times that change nothing store nothing and return the
+  event as it is. Only the event is locked. From M2 the venue manager agrees to the new date.
+- **Cancel** calls off an announced event (M1 step 11): it becomes `cancelled` with `cancelled_at`,
+  for good, and frees the hall's slot (cancelled events don't hold one), so another event can be
+  submitted for the evening and the hall or venue archived once no upcoming events are left. Only
+  an announced event is cancelled; one that isn't announced yet is withdrawn or deleted instead.
+  **An event can be cancelled until it ends**, a show stopped halfway too; once its end has passed
+  it took place (409 "event has ended: it took place and can't be cancelled"). Its tickets stay, as
+  history; from M3 a cancelled event sells nothing, and its bookings are refunded in M7. Only the
+  event is locked: the rules that count events past the draft stage (a frozen layout, the venue's
+  place) count a cancelled event as they counted it announced. There is no reason field: the
+  schema has none, and customers are told by the refund flow (M7).
+  other event of it is past draft). An announced event is cancelled instead (step 11).
 
 **Series** (M1 step 8) group events shown as one production (a film's showings, a season's home
 matches). A series is in no venue and has no status: `{"name": "Hamlet", "description": null}`,
@@ -685,7 +779,34 @@ The deletes are refused by the tickets' foreign keys (`tickets_section_id_fkey`,
 created at the same time can't slip past. The move is checked with the event locked, as tickets
 are only created with it locked. Deactivating a layout stays allowed while a draft has tickets
 in it, so a private draft can't block the venue; a section's capacity lowered below a draft's
-places is found when the event is announced (M1 step 10).
+places is found when the event is announced (see "The event lifecycle").
+
+**Listing an event's tickets** is `GET /events/{id}/tickets`, for any status: what the event
+offers, one ticket per seat or standing place, in the layout's order (sections by position and
+name, then rows and seats by position, not by label; a standing section's places by id):
+
+```json
+{"tickets": [{"id": "…", "kind": "seated", "status": "available", "tier_id": "…", "tier_name": "Stalls",
+  "section_id": "…", "section_name": "Block 101", "seat_id": "…", "row_label": "A", "seat_label": "1"},
+  {"id": "…", "kind": "standing", "status": "available", "tier_id": "…", "tier_name": "Pit",
+  "section_id": "…", "section_name": "Floor", "seat_id": null, "row_label": null, "seat_label": null}],
+ "next_cursor": "…"}
+```
+
+| Query parameter | Meaning |
+|---|---|
+| `tier_id` | only this tier's tickets; a tier of another event finds none |
+| `section_id` | only this section's tickets; with `tier_id`, both must match |
+| `limit` | tickets per page, 1 to 500; default 100 (a ticket is a small row, and a stadium has tens of thousands) |
+| `cursor` | the `next_cursor` of the previous page, sent with the same filters; without it, the first page |
+
+The pages work like the venues' (keyset, an opaque cursor, no total count, `null` on the last
+page). `status` is `available`, `held` (an admin hold) or `killed` (off sale for good); whether a
+ticket is sold comes with bookings in M3. A ticket has no price of its own: the price depends on
+the ticket type the customer picks, so it is in `GET /events/{id}/prices`. Parameters that
+can't be read (a `limit` that isn't a number, a `cursor` that isn't a `next_cursor`, an id that
+isn't a UUID) are one `400` naming each; a `limit` outside 1 to 500 is a `400` too, and an
+unknown event a `404`. It reads without locks, so a page shows what was true when it was read.
 
 **Passes** (M1 step 9b) are products of a series that grant one ticket in each of several of its
 events: a festival's 3-day pass, a season ticket. A pass has no inventory of its own: each of its
@@ -707,7 +828,7 @@ oversell each other. `POST /series/{id}/passes` creates a draft:
   while the pass has no price options and covers no events (409, see "What passes block").
 - **`per_customer_limit`** (optional, at least 1) and **`on_sale_at`** (optional, RFC 3339, stored
   in UTC to the microsecond) are kept for booking (M3).
-- **`status`** is `draft` until the lifecycle (M1 step 10) announces or cancels a pass; the
+- **`status`** is `draft` until the pass lifecycle (M1 step 11) announces or cancels it; the
   response also has `announced_at` and `cancelled_at`, `null` until then. Only a draft is changed
   (409 otherwise) or deleted (409: "cancel it instead"); the version is checked first, as for
   events.
@@ -735,7 +856,7 @@ Saturday's "Adult" are two rows). `POST /passes/{id}/prices` adds one:
   once: `{"prices": [...]}`. An option is changed and deleted at `/pass-prices/{id}`.
 - **Options change while the pass is a draft** (409 once it is announced or cancelled). Each change
   locks the pass first and then the option, like a tier price with its event, so the pass can't be
-  announced before the change commits; announcing will need at least one option (M1 step 10).
+  announced before the change commits; announcing will need at least one option (M1 step 11).
 
 **The events a pass covers** (M1 step 9b) say, for each event, the tier its ticket comes from. A
 3-day pass covers Friday, Saturday and Sunday, each with that day's "3-day pass" tier. The pass has
@@ -791,8 +912,9 @@ yet (the hall reservation's end when there is one, else the show's); drafts neve
 | Changing a venue's address, location or time zone | a confirmed event is in it (confirmed, announced or cancelled, past ones too); its name and description still change | "venue's address, location and time zone can't change: confirmed events are in it (a venue that moves is a new venue)" |
 
 Each check runs with the row being changed locked (`FOR UPDATE`; archiving a venue now locks it
-too), and the lifecycle's steps (M1 step 10) will lock the event's tree with shared locks, so a
-check and a submit or confirm can't pass each other.
+too), and the lifecycle's steps lock what their rules depend on with shared locks (submit and
+announce the venue, hall and layout; confirm the venue), so a check and a step can't pass each
+other.
 
 Errors from the admin API are **RFC 9457 Problem Details** with `Content-Type:
 application/problem+json`:
@@ -804,7 +926,7 @@ application/problem+json`:
 | Status | When | `detail` |
 |---|---|---|
 | `400` | invalid fields | "the request has invalid fields; see errors", plus an `errors` list with every problem at once: `[{"field":"address.city","message":"is required"}, ...]`. `field` is the path in the JSON, with array indexes in brackets (`rows[1].seats[0].type`), as in the decoding errors below. |
-| `400` | a list query with a `status` other than `active` or `archived`, a `limit` that isn't a whole number from 1 to 100, or a `cursor` that isn't a `next_cursor` | "the request has invalid fields; see errors", with `field` `status`, `limit` or `cursor` |
+| `400` | a list query with a `status` other than `active` or `archived`, a `limit` that isn't a whole number from 1 to 100 (1 to 500 for an event's tickets), a `cursor` that isn't a `next_cursor`, or a `tier_id` or `section_id` that isn't a UUID | "the request has invalid fields; see errors", with `field` `status`, `limit`, `cursor`, `tier_id` or `section_id` |
 | `400` | a body that can't be read: empty, not valid JSON, a value of the wrong type, an unknown field, more than one object | what is wrong, e.g. `unknown field "nmae"` or `location.latitude must be a number` |
 | `400` | an `If-Match` that isn't one ETag as the API sends it | "the If-Match header must be one ETag exactly as this API sent it, e.g. \"3\"" |
 | `400` | putting more than 50,000 seats in a tier, or taking them out, in one request | "the request names N seats: at most 50000 in one request" |
@@ -815,7 +937,7 @@ application/problem+json`:
 | `404` | no section has the id, or the id isn't a UUID (also for `/sections/{id}/seats`, and for `/tiers/{id}/places/{section_id}`, where a section of another layout is unknown too) | "section not found" |
 | `404` | no seat has the id, or the id isn't a UUID | "seat not found" |
 | `404` | deleting a row the section has no seat in | "row not found in this section" |
-| `404` | no event has the id, or the id isn't a UUID (also for `/events/{id}/tiers`, `/events/{id}/ticket-types` and `/events/{id}/prices`) | "event not found" |
+| `404` | no event has the id, or the id isn't a UUID (also for `/events/{id}/tiers`, `/events/{id}/ticket-types`, `/events/{id}/prices` and `/events/{id}/tickets`) | "event not found" |
 | `404` | no series has the id, or the id isn't a UUID (also for `/series/{id}/events` and `/series/{id}/passes`) | "series not found" |
 | `404` | no tier has the id, or the id isn't a UUID (also for `POST /tiers/{id}/prices`) | "tier not found" |
 | `404` | no ticket type has the id, or the id isn't a UUID | "ticket type not found" |
@@ -834,6 +956,11 @@ application/problem+json`:
 | `409` | creating seats, or changing a seat, onto a row and seat label another seat of the section has (ignoring case) | "another seat of this section already has this row and seat label" |
 | `409` | creating an event in, or moving one to, a draft layout | "layout is not active" |
 | `409` | changing an event that isn't a draft | "event is not a draft: once submitted it changes through its lifecycle" |
+| `409` | a lifecycle step the event's status doesn't allow | "can't submit an event with status confirmed" (the step and the status) |
+| `409` | submitting an event for a time another event of the hall holds | "another event holds the hall at this time: choose another time, or withdraw that event" |
+| `409` | announcing an event that isn't ready | "event isn't ready to announce: no tickets: give its tiers seats or places" or "…: tiers without tickets: Empty; tiers without a price: VIP; pass_only tiers no pass uses: Quota; Floor holds 200 but has 300 tickets; the hall holds 250 but the event has 300 tickets" (only the problems it has) |
+| `409` | submitting, confirming, announcing or rescheduling an event whose start has passed | "event has started: a date that has passed can't be submitted, confirmed, announced or rescheduled" |
+| `409` | cancelling an event whose end has passed | "event has ended: it took place and can't be cancelled" |
 | `409` | deleting an announced or cancelled event | "event is announced: cancel it instead" |
 | `409` | deleting a series with events, or with passes | "series has events: only an empty series can be deleted" / "series has passes: only an empty series can be deleted" |
 | `409` | creating or renaming a tier onto a name another tier of the event has (ignoring case) | "another tier of this event already has this name" |
